@@ -2,12 +2,14 @@ from __future__ import annotations
 
 import ipaddress
 import time
+from datetime import datetime, timezone
 from threading import Lock
 import xml.etree.ElementTree as ET
 
 import requests
 from flask import current_app
 
+from app.services.listener_geography import geography_lookup
 from app.logger import init_logger
 from app.services.listener_analytics import append_listener_sample, load_listener_history
 
@@ -40,7 +42,7 @@ def _number(value):
         return None
 
 
-def parse_snapshot(text, mount, ignored_ips, *, listclients=False):
+def parse_snapshot(text, mount, ignored_ips, *, listclients=False, locate=None):
     root = ET.fromstring(text)
     for source in root.iter("source"):
         name = source.get("mount") or source.findtext("mount") or source.findtext("mountname")
@@ -57,9 +59,11 @@ def parse_snapshot(text, mount, ignored_ips, *, listclients=False):
                     continue
                 agent = fields.get("useragent", "").lower()
                 label = next((label for token, label in _CLIENTS if token in agent), "Other / unknown")
-                client_id = fields.get("id")
+                client_id = fields.get("id", "")
+                country, region = locate(ip) if locate else (None, None)
                 clients.append({"network": _network(ip), "client": label,
-                                "id": f"{name}/{client_id}" if client_id else None,
+                                "country": country, "region": region,
+                                "id": f"{name}/{client_id}" if client_id.isascii() and client_id.isdecimal() else None,
                                 "seconds": _number(fields.get("connected"))})
             return len(clients), clients
         if declared is not None:
@@ -77,8 +81,9 @@ def _snapshot():
         try:
             response = requests.get(cfg[key], auth=auth, timeout=5)
             response.raise_for_status()
-            result = parse_snapshot(response.text, cfg.get("ICECAST_MOUNT"), ignored,
-                                    listclients=key == "ICECAST_LISTCLIENTS_URL")
+            with geography_lookup() as locate:
+                result = parse_snapshot(response.text, cfg.get("ICECAST_MOUNT"), ignored,
+                                        listclients=key == "ICECAST_LISTCLIENTS_URL", locate=locate)
             if result is not None:
                 return result
         except (requests.RequestException, ET.ParseError) as exc:
@@ -86,15 +91,20 @@ def _snapshot():
     return None
 
 
-def fetch_icecast_listeners():
-    # Dashboard clients poll every five seconds. Share a short-lived count per worker.
+def live_snapshot():
+    # Dashboard and analytics share a short-lived poll per worker.
     with _live_lock:
-        checked, count = current_app.extensions.get("icecast_live_count", (float("-inf"), None))
-        if time.monotonic() - checked >= 30:
+        cached = current_app.extensions.get("icecast_live_snapshot")
+        if cached is None or time.monotonic() - cached[0] >= 30:
             result = _snapshot()
-            count = result[0] if result is not None else None
-            current_app.extensions["icecast_live_count"] = (time.monotonic(), count)
-        return count
+            cached = (time.monotonic(), datetime.now(timezone.utc).isoformat(), result)
+            current_app.extensions["icecast_live_snapshot"] = cached
+        return cached[1], cached[2]
+
+
+def fetch_icecast_listeners():
+    _, result = live_snapshot()
+    return result[0] if result is not None else None
 
 
 def record_icecast_stat():
