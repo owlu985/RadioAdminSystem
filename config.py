@@ -113,6 +113,7 @@ class Config:
     ICECAST_MOUNT = None
     ICECAST_ANALYTICS_INTERVAL_MINUTES = 15
     ICECAST_ANALYTICS_FILE = None  # defaults to instance/analytics/icecast_listener_history.jsonl
+    ICECAST_GEOIP_DATABASE = os.getenv("RAMS_ICECAST_GEOIP_DATABASE")
     ICECAST_IGNORED_IPS = []
 
     # Self-heal / health reporting defaults

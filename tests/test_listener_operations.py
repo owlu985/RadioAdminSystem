@@ -162,3 +162,91 @@ def test_schedule_refresh_keeps_next_probe_deadline(station, monkeypatch):
     monkeypatch.setattr(scheduler, "scheduler", jobs)
     scheduler.schedule_stream_probe()
     jobs.add_job.assert_not_called()
+
+
+def test_ranges_filters_and_legacy_coverage(station):
+    from app.services.listener_store import connection
+    zone = ZoneInfo("America/New_York")
+    start = datetime(2026, 11, 29, 5, tzinfo=timezone.utc)
+    show = dict(state="live_show", show_name="Afternoon Drive", classification=None)
+    player = dict(client="VLC", network="External", country="US", region="US-VT",
+                  id="/stream/1", seconds=60)
+    bot = dict(player, client="Other crawler", region="US-NY", id="/stream/2")
+    save_sample(7, show, None, start - timedelta(minutes=1))
+    save_sample(2, show, [player, bot], start)
+    save_sample(0, show, [], start + timedelta(days=1))
+    save_sample(4, show, None, start + timedelta(days=2))
+    legacy = dict(clients={"Other crawler": 1, "Firefox": 1}, networks={"Internal": 1, "External": 1},
+                  first_seen=2, age_seconds=30, age_count=2)
+    with connection() as db, db:
+        db.execute("INSERT INTO sample VALUES (?,?,?,?,?,?)",
+                   (int(start.timestamp())+259200, 2, "live_show", "Afternoon Drive", None, json.dumps(legacy)))
+    save_sample(9, show, None, start + timedelta(days=4))
+    args = ("range", start.date(), zone, "Afternoon Drive")
+    opts = dict(last=date(2026, 12, 2))
+    all_rows = listener_report(*args, **opts)
+    assert (all_rows["samples"], all_rows["peak"], all_rows["average"]) == (4, 4, 2)
+    report = listener_report(*args, **opts, exclude=True)
+    assert (report["samples"], report["skipped"], report["session_samples"]) == (3, 1, 2)
+    assert (report["average"], report["peak"], report["first_seen"]) == (0.67, 1, 1)
+    assert report["groups"]["Network"]["External"]["average"] == 0.5
+    assert report["groups"]["Client"]["Firefox"]["average"] == 0.33
+    filtered = listener_report(*args, **opts, exclude=True, filters={"region": "US-VT", "client": "VLC"})
+    assert (filtered["samples"], filtered["skipped"], filtered["average"], filtered["mean_age"]) == (2, 2, 0.5, 1)
+    assert filtered["groups"]["Country"]["US"]["average"] == 0.5
+
+
+def test_comparison_csv_and_live_privacy(station, monkeypatch):
+    from app.services.listener_store import connection
+    from jinja2 import ChoiceLoader, DictLoader
+    station.jinja_loader = ChoiceLoader([DictLoader({"_nav.html": ""}), station.jinja_loader])
+    station.add_url_rule("/admin/dashboard/listeners", view_func=dashboard.listeners_report)
+    web = station.test_client()
+    path = "/admin/dashboard/listeners"
+    assert web.get(path + "?format=live").status_code == 403
+    with web.session_transaction() as session:
+        session.update(authenticated=True, role="admin")
+    xml = """<icestats><source mount="/stream"><listener><IP>8.8.8.8</IP><ID>42</ID>
+    <UserAgent>Mozilla Chrome</UserAgent><Connected>60</Connected></listener>
+    <listener><IP>192.168.1.9</IP><UserAgent>TestCrawler</UserAgent></listener></source></icestats>"""
+    snap = parse_snapshot(xml, "/stream", set(), locate=lambda ip: ("US", "US-VT"))
+    monkeypatch.setattr(dashboard, "live_snapshot", lambda: ("2026-12-02T12:00:00Z", snap))
+    payload = web.get(path + "?format=live&crawlers=exclude")
+    assert payload.cache_control.no_store and payload.json["count"] == 1
+    assert payload.json["rows"] == [dict(client="Chrome", network="External", country="US", region="US-VT", seconds=60)]
+    ctx = dict(state="automation", show_name=None, classification=None)
+    stamp = datetime(2026, 12, 2, 12, tzinfo=timezone.utc)
+    save_sample(0, ctx, [], stamp - timedelta(days=2))
+    save_sample(2, ctx, snap[1], stamp)
+    with connection() as db:
+        persisted = str(list(db.iterdump()))
+    assert "8.8.8.8" not in persisted and "192.168.1.9" not in persisted and "Mozilla" not in persisted
+    query = "?view=compare&period=range&date=2026-12-01&end=2026-12-02&crawlers=exclude"
+    page = web.get(path + query)
+    assert page.status_code == 200 and b"2026-11-29" in page.data and b"US-VT" in page.data
+    csv_rows = list(csv.DictReader(io.StringIO(web.get(path + query + "&format=csv").get_data(as_text=True))))
+    peak = next(row for row in csv_rows if row["Group"] == "Comparison" and row["Label"] == "Peak connections")
+    assert [peak[k] for k in ("Current", "Baseline", "Change", "Change (%)")] == ["1", "0", "1", ""]
+    assert web.get(path + "?period=range&date=2026-12-02&end=2026-11-29").status_code == 400
+    for view in ["home", "reports", "shows", "live"]:
+        assert web.get(path + "?view=" + view).status_code == 200
+    for snapshot, available in [((8, None), True), (None, False), ((0, []), True)]:
+        monkeypatch.setattr(dashboard, "live_snapshot", lambda: ("2026-12-02T12:00:00Z", snapshot))
+        data = web.get(path + "?format=live&crawlers=exclude").json
+        assert data["available"] is available
+        assert data["count"] == (0 if snapshot == (0, []) else None)
+
+
+def test_geography_uses_only_public_addresses_and_first_subdivision(station, monkeypatch):
+    import sys
+    from app.services.listener_geography import geography_lookup
+    reader = Mock()
+    reader.get.return_value = {"country": {"iso_code": "CA"}, "subdivisions": [{"iso_code": "ON"}, {"iso_code": "X"}]}
+    monkeypatch.setitem(sys.modules, "maxminddb", SimpleNamespace(open_database=lambda path: reader,
+                                                                 InvalidDatabaseError=RuntimeError))
+    with geography_lookup() as lookup:
+        for ip in ["172.16.0.4", "::1", "invalid"]:
+            assert lookup(ip) == (None, None)
+        assert lookup("::ffff:8.8.8.8") == ("CA", "CA-ON")
+    reader.get.assert_called_once_with("8.8.8.8")
+    reader.close.assert_called_once()

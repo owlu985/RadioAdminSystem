@@ -1,0 +1,24 @@
+.la { max-width: 74rem; color: #182f3a; }
+.la h1 { font-weight: 700; }
+.la h2 { font-size: 1.4rem; }
+.la-nav, .la-actions, .la-fields { display: flex; flex-wrap: wrap; align-items: end; gap: .85rem; }
+.la-nav { margin: 1rem 0; border-bottom: 1px solid #c5d4d5; gap: .35rem; }
+.la-nav a { color: #165759; padding: .55rem .8rem; text-decoration: none; }
+.la-nav a[aria-current] { font-weight: 700; border-bottom: 3px solid #146c68; }
+.la-panel { border: 1px solid #c5d4d5; border-radius: .65rem; padding: 1rem; margin: 1rem 0; background: white; }
+.la-fields label { display: grid; gap: .25rem; font-size: .9rem; font-weight: 600; }
+.la-fields select,.la-fields input { padding: .4rem; border: 1px solid #91a6ab; border-radius: .35rem; max-width: 100%; background: white; color: inherit; }
+.la-filters, .la-actions, .la-fields, .la-scroll { margin-top: .75rem; }
+.la-actions { align-items: center; }
+.la summary { cursor: pointer; font-weight: 600; }
+.la-heading { margin-top: 1.6rem; }
+.la-heading p,.la-note,.la-panel small { color: #485d66; }
+.la-metrics { display: grid; grid-template-columns: repeat(auto-fit,minmax(9rem,1fr)); gap: .6rem; }
+.la-metrics div { background: #eaf4f2; padding: .8rem 1rem; border-radius: .5rem; }
+.la-metrics strong { display: block; font-size: 1.65rem; }
+.la-note { margin: .65rem 0; }
+.la-scroll { overflow-x: auto; }
+.la-chart { width: 100%; margin-top: 1rem; }
+.la-chart svg { display: block; width: 100%; height: auto; }
+.la output { display: block; min-height: 1.5rem; font-variant-numeric: tabular-nums; }
+.la [hidden] { display: none !important; }

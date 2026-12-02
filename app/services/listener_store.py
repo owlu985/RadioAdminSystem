@@ -1,7 +1,7 @@
 """Indexed, station-local storage for sampled Icecast connections."""
 import json
 import sqlite3
-from collections import Counter
+from collections import defaultdict
 from contextlib import closing, contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
@@ -62,25 +62,27 @@ def save_sample(count, context, clients=None, now=None):
         if clients is not None:
             previous = dict(db.execute("SELECT id, started FROM active"))
             active = {}
-            new = 0
-            ages = []
+            buckets = defaultdict(lambda: [0, 0, 0, 0])
             for client in clients:
+                dimensions = tuple(client.get(k) or "Unknown" for k in ("client", "network", "country", "region"))
+                stats = buckets[dimensions]
+                stats[0] += 1
                 age = client["seconds"]
                 if age is not None:
-                    ages.append(age)
+                    stats[2] += age
+                    stats[3] += 1
                 key = client["id"]
                 if key:
                     started = epoch - age if age is not None else None
                     old = previous.get(key)
                     if key not in previous or (started is not None and old is not None and abs(started - old) > 5):
-                        new += 1
+                        stats[1] += 1
                     active[key] = started
             db.execute("DELETE FROM active")
             db.executemany("INSERT INTO active VALUES (?,?)", active.items())
             detail = json.dumps({
-                "clients": Counter(c["client"] for c in clients),
-                "networks": Counter(c["network"] for c in clients),
-                "first_seen": new, "age_seconds": sum(ages), "age_count": len(ages),
+                # One row per distinct combination, without connection IDs or addresses.
+                "buckets": [[*dimensions, *stats] for dimensions, stats in buckets.items()]
             }, separators=(",", ":"))
         db.execute("INSERT INTO sample VALUES (?,?,?,?,?,?)",
                    (minute, count, context["state"], context["show_name"], context["classification"], detail))

@@ -2,40 +2,81 @@
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Listener analytics · RAMS</title>
 <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/css/bootstrap.min.css" rel="stylesheet">
-<style>
-.trend { display: flex; gap: .3rem; align-items: end; height: 9rem; border-bottom: 1px solid #68737a; }
-.trend > div { flex: 1; min-width: 0; background: #17665a; border-radius: .2rem .2rem 0 0; }
-</style></head>
-<body>{% include '_nav.html' %}
-<main class="container my-4">
+<link rel="stylesheet" href="{{ url_for('static', filename='listener-analytics.css') }}">
+<script defer src="{{ url_for('static', filename='listener-analytics.js') }}"></script>
+</head><body>{% include '_nav.html' %}
+{% macro value(number) %}{{ number if number is not none else '—' }}{% endmacro %}
+{% macro signed(number) %}{{ '%+g'|format(number) if number is not none else '—' }}{% endmacro %}
+{% macro live_panel() %}
+<section class="la-panel" id="live-panel" data-url="{{ request.script_root }}{{ request.path }}?format=live" data-zone="{{ zone }}">
+<h2>Listening now</h2>
+<label><input id="live-exclude" type="checkbox" {% if exclude %}checked{% endif %}> Exclude recognized crawlers</label>
+<p id="live-status" role="status">Checking Icecast…</p>
+<div class="la-scroll"><table class="table table-sm" id="live-table" hidden>
+<caption>Current Icecast connections</caption><thead><tr><th>Player</th><th>Network</th><th>Country</th><th>State / province</th><th>Connected for</th></tr></thead>
+<tbody></tbody></table></div><small>Refreshes every 60 seconds.</small>
+<noscript>Enable JavaScript for live updates.</noscript></section>
+{% endmacro %}
+<main class="container my-4 la">
 <h1>Listener analytics</h1>
-<form class="d-flex flex-wrap align-items-end gap-3 mb-4">
-<label>Period<select name="period" class="form-select">{% for value, title in [('day','Day'),('month','Month'),('year','Year'),('ytd','Year to date')] %}
-<option value="{{ value }}" {% if period == value %}selected{% endif %}>{{ title }}</option>{% endfor %}</select></label>
-<label>Report date<input type="date" required name="date" class="form-control" value="{{ anchor }}"></label>
-<label>Programming<select name="program" class="form-select"><option value="">All programming</option>
-{% for name in report.programs %}<option {% if program == name %}selected{% endif %}>{{ name }}</option>{% endfor %}
+<nav class="la-nav" aria-label="Listener analytics">
+{% for key,title in [('home','Home'),('reports','Custom reports'),('shows','Shows'),('compare','Compare periods'),('live','Live listeners')] %}
+<a {% if key == view %}aria-current="page"{% endif %} href="{{ request.script_root }}{{ request.path }}?{{ dict(request.args, view=key, format='html')|urlencode }}">{{ title }}</a>{% endfor %}
+</nav>
+{% if view == 'live' %}{{ live_panel() }}{% else %}
+<form method="get" class="la-panel">
+<input type="hidden" name="view" value="{{ view }}">
+<div class="la-fields">
+<label>Period<select name="period" id="period">{% for key,title in [('range','Date range'),('day','Day'),('month','Month'),('year','Year'),('ytd','Year to date')] %}
+<option value="{{ key }}" {% if period==key %}selected{% endif %}>{{ title }}</option>{% endfor %}</select></label>
+<label><span id="date-label">{{ 'Start date' if period=='range' else 'Report date' }}</span><input required type="date" name="date" value="{{ anchor }}"></label>
+<label id="end-label">End date (inclusive)<input type="date" name="end" value="{{ end }}"></label>
+{% if view == 'compare' %}<label>Baseline start (optional)<input type="date" name="baseline" value="{{ baseline_input }}"></label>{% endif %}
+<label>Show or programming<select name="program"><option value="">All programming</option>
+{% for name in report.programs %}<option {% if name==program %}selected{% endif %}>{{ name }}</option>{% endfor %}
 {% if program and program not in report.programs %}<option selected>{{ program }}</option>{% endif %}</select></label>
-<button class="btn btn-primary">View report</button>
-<button class="btn btn-outline-primary" name="format" value="csv">Download CSV</button></form>
-{% if report.samples %}
-<p><strong>{{ report.average }}</strong> average concurrent connections · <strong>{{ report.peak }}</strong> peak ·
-<strong>{{ report.samples }}</strong> samples ({{ zone }})</p>
-<p>Client details available for {{ report.detailed }} samples.
-{% if report.detailed %}{{ report.first_seen }} connections first observed during this selection.
-{% if report.mean_age is not none %}Average time connected at sampling was {{ report.mean_age }} minutes.{% endif %}{% endif %}</p>
-<p class="text-secondary">A connection can appear in several samples. Short visits between polls can be missed. Totals include players, relays and crawlers. Client names reflect what the player reports.</p>
-<figure><figcaption>Average concurrent connections over time</figcaption>
-<div class="trend" aria-hidden="true">{% for label,row in report.groups.Trend.items() %}
-<div style="height:{{ 100 * row.average / ([report.peak, 1]|max) }}%" title="{{ label }} · {{ row.average }} average"></div>
-{% endfor %}</div><div class="d-flex justify-content-between"><small>{{ report.groups.Trend.keys()|first }}</small><small>{{ report.groups.Trend.keys()|last }}</small></div>
-</figure>
-{% for heading, rows in report.groups.items() %}{% if rows %}
-<section class="mt-4"><h2 class="h4">{{ heading }}</h2>
-<table class="table table-sm align-middle"><thead><tr><th>{{ heading }}</th><th>Mean concurrent</th><th>Peak</th><th>Samples</th></tr></thead>
-<tbody>{% for name,row in rows.items() %}<tr><th scope="row">{{ name }}</th>
-<td><meter aria-label="Mean concurrent connections" min="0" max="{{ [report.peak, 1]|max }}" value="{{ row.average }}"></meter> {{ row.average }}</td>
-<td>{{ row.peak }}</td><td>{{ row.samples }}</td></tr>{% endfor %}</tbody></table></section>
-{% endif %}{% endfor %}
-{% else %}<p>No listener samples for this selection.</p>{% endif %}
-</main></body></html>
+</div>
+{% if view == 'compare' %}<p class="la-note">The baseline defaults to the preceding {{ (end-start).days+1 }} calendar days. Choose a baseline start to compare with another period of the same length.</p>{% endif %}
+<details class="la-filters" {% if view=='reports' or filters or grouping %}open{% endif %}>
+<summary>Report filters and grouping</summary><div class="la-fields">
+{% for key,label in dimensions.items() %}<label>{{ label }}<select name="{{ key }}"><option value="">All</option>
+{% for name in report.options[key] %}<option {% if filters.get(key)==name %}selected{% endif %}>{{ name }}</option>{% endfor %}
+{% if filters.get(key) and filters[key] not in report.options[key] %}<option selected>{{ filters[key] }}</option>{% endif %}</select></label>{% endfor %}
+<label>Report grouping<select name="group"><option value="">All breakdowns</option>{% for name in groups %}<option {% if name==grouping %}selected{% endif %}>{{ name }}</option>{% endfor %}</select></label>
+</div></details>
+<div class="la-actions"><label><input type="checkbox" name="crawlers" value="exclude" {% if exclude %}checked{% endif %}> Exclude recognized crawlers</label>
+<button class="btn btn-primary">Apply</button><button class="btn btn-outline-primary" name="format" value="csv">Download CSV</button></div>
+</form>
+<header class="la-heading"><h2>{{ {'home':'Audience overview','shows':program or 'Show performance','reports':'Custom report','compare':'Period comparison'}[view] }}</h2>
+<p>{{ start }} through {{ end }} · {{ zone }}{% if program and view != 'shows' %} · {{ program }}{% endif %}</p></header>
+<div class="la-metrics">{% for key,label in [('average','Mean concurrent'),('peak','Peak connections'),('first_seen','First-seen connections'),('mean_age','Mean connected age (min)')] %}
+<div><span>{{ label }}</span><strong>{{ value(report[key]) }}</strong></div>{% endfor %}</div>
+<p class="la-note">{{ report.samples }} usable samples · {{ report.detailed }} with client details · {{ report.session_samples }} with session metrics.
+{% if report.skipped %}{{ report.skipped }} samples lacked detail for these filters.{% endif %}
+{% if not report.samples %}No listener samples for this selection.{% endif %}</p>
+{% if view=='home' %}{{ live_panel() }}{% endif %}
+{% if view=='compare' %}
+<section class="la-panel"><h2>Change against baseline</h2><p>Baseline {{ reports[1][1] }} through {{ reports[1][2] }} · {{ reports[1][3].samples }} usable samples · {{ reports[1][3].session_samples }} with session metrics · {{ reports[1][3].skipped }} skipped.</p>
+<div class="la-scroll"><table class="table table-sm"><thead><tr><th>Metric</th><th>Current</th><th>Baseline</th><th>Change</th><th>Change (%)</th></tr></thead>
+<tbody>{% for row in changes %}<tr><th>{{ row.label }}</th><td>{{ value(row.current) }}</td><td>{{ value(row.baseline) }}</td><td>{{ signed(row.delta) }}</td>
+<td>{{ signed(row.percent) }}{% if row.percent is not none %}%{% endif %}</td></tr>{% endfor %}</tbody></table></div>
+<small>A dash indicates missing data or an undefined percentage against zero. A period still in progress has partial coverage.</small></section>{% endif %}
+{% if report.samples or view=='compare' and reports[1][3].samples %}
+<section class="la-panel"><h2>{{ 'Daily comparison' if view=='compare' else 'Audience chart' }}</h2>
+<div class="la-fields"><label>Chart type<select id="chart-type"><option value="line">Line</option><option value="bar">Bar</option></select></label>
+<label>Metric<select id="chart-metric"><option value="average">Mean concurrent</option><option value="peak">Peak connections</option></select></label>
+{% if view!='compare' %}<label>Breakdown<select id="chart-group">{% for name in groups if report.groups[name] %}<option {% if name==(grouping or 'Trend') %}selected{% endif %}>{{ name }}</option>{% endfor %}</select></label>{% endif %}</div>
+<div id="audience-chart" class="la-chart" tabindex="0" aria-label="Audience chart. Use left and right arrow keys to inspect values."></div>
+<output id="chart-readout" aria-live="polite"></output>
+{% if view=='compare' %}<p class="la-note">Days align by position within each period. Teal shows the current period. Orange shows the baseline.</p>{% endif %}
+<script type="application/json" id="chart-data">{"groups":{ {% for name, rows in report.groups.items() %}
+{{ name|tojson }}:{{ rows.items()|list|tojson }}{{ ',' if not loop.last }}{% endfor %} },"compare":{{ chart_compare|tojson }},"timeline":{{ timeline|tojson }} }</script>
+</section>{% endif %}
+{% if view=='shows' and not program %}<p>Select a show above to see its audience over time. The programming table lets you open a show directly.</p>{% endif %}
+{% for name,rows in report.groups.items() if (not grouping or name==grouping) and (view not in ['home','shows'] or name in ['Programming','Trend'] or grouping or program) %}
+{% if rows %}<details class="la-panel" {% if name=='Programming' and view=='shows' %}open{% endif %}><summary>{{ name }} · {{ rows|length }} {{ 'row' if rows|length==1 else 'rows' }}</summary>
+<div class="la-scroll"><table class="table table-sm"><thead><tr><th>{{ name }}</th><th>Mean concurrent</th><th>Peak</th><th>Samples</th></tr></thead>
+<tbody>{% for label,row in rows.items() %}<tr><th scope="row">{% if name=='Programming' %}<a href="{{ request.script_root }}{{ request.path }}?{{ dict(request.args, view='shows', program=label, format='html', group='')|urlencode }}">{{ label }}</a>{% else %}{{ label }}{% endif %}</th>
+<td>{{ row.average }}</td><td>{{ row.peak }}</td><td>{{ row.samples }}</td></tr>{% endfor %}</tbody></table></div></details>{% endif %}{% endfor %}
+<p class="la-note">Counts measure sampled stream connections. One person can reconnect, and visits between polls can be missed. Country and state/province are approximate. Unknown means the location was unavailable.</p>
+{% endif %}</main></body></html>
