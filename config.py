@@ -186,7 +186,7 @@ class Config:
     ARCHIVIST_UPLOAD_DIR = os.path.join(DATA_ROOT, "archivist_uploads")
 
     # Metadata enrichment
-    MUSICBRAINZ_USER_AGENT = "RAMS/1.0 (support@example.com)"
+    MUSICBRAINZ_USER_AGENT = os.environ.get("MUSICBRAINZ_USER_AGENT", "RAMS/1.0 (https://github.com/owlu985/RadioAdminSystem)")
 
     # Rate limiting
     RATE_LIMIT_ENABLED = True

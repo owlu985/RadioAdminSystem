@@ -1,6 +1,5 @@
 from flask_sqlalchemy import SQLAlchemy
 from datetime import datetime
-from sqlalchemy.orm import synonym
 from sqlalchemy.types import Text
 
 db = SQLAlchemy()
@@ -121,6 +120,7 @@ class DJ(db.Model):
     is_public = db.Column(db.Boolean, default=True, nullable=False)
     is_archived = db.Column(db.Boolean, default=False, nullable=False)
     periods = db.Column(db.Text, nullable=True)
+    aliases = db.Column(db.Text, nullable=True)
 
     @property
     def period_list(self) -> list[str]:
@@ -233,6 +233,28 @@ class Show(db.Model):
     description = db.Column(db.Text, nullable=True)
     is_regular_host = db.Column(db.Boolean, default=True, nullable=False)
     is_temporary = db.Column(db.Boolean, default=False, nullable=False)
+    aliases = db.Column(db.Text, nullable=True)
+    suspensions = db.Column(db.JSON, nullable=True)
+
+    @property
+    def is_suspended(self):
+        return bool(self.suspensions and not self.suspensions[-1].get("end"))
+
+    def suspended_at(self, when):
+        value = when.isoformat()
+        return any(item["start"] <= value and (not item.get("end") or value < item["end"])
+                   for item in (self.suspensions or []))
+
+    def set_suspended(self, suspended, when):
+        if suspended == self.is_suspended:
+            return
+        history = list(self.suspensions or [])
+        value = when.isoformat()
+        if suspended:
+            history.append({"start": value, "end": None})
+        else:
+            history[-1] = {**history[-1], "end": value}
+        self.suspensions = history
 
     start_date = db.Column(db.Date, nullable=False)
     end_date = db.Column(db.Date, nullable=False)
@@ -291,44 +313,6 @@ class ShowRun(db.Model):
         )
 
 
-class PlaybackSession(db.Model):
-    __tablename__ = "playback_session"
-
-    id = db.Column(db.Integer, primary_key=True)
-    show_run_id = db.Column(db.Integer, db.ForeignKey("show_run.id"), nullable=True)
-    show_name = db.Column(db.String(255), nullable=True)
-    dj_name = db.Column(db.String(255), nullable=True)
-    notes = db.Column(db.Text, nullable=True)
-    started_at = db.Column(db.DateTime, default=datetime.utcnow, nullable=False)
-    ended_at = db.Column(db.DateTime, nullable=True)
-    automation_mode = db.Column(db.String(32), default="manual", nullable=False)
-    created_at = db.Column(db.DateTime, default=datetime.utcnow, nullable=False)
-    updated_at = db.Column(db.DateTime, default=datetime.utcnow, nullable=False)
-
-    show_run = db.relationship("ShowRun", backref="playback_sessions")
-
-
-class PlaybackQueueItem(db.Model):
-    __tablename__ = "playback_queue_item"
-
-    id = db.Column(db.Integer, primary_key=True)
-    session_id = db.Column(db.Integer, db.ForeignKey("playback_session.id"), nullable=False)
-    position = db.Column(db.Integer, nullable=False, default=0)
-    item_type = db.Column("media_type", db.String(32), nullable=False)
-    media_type = synonym("item_type")
-    kind = db.Column(db.String(32), nullable=True)
-    path = db.Column(db.String(500), nullable=True)
-    title = db.Column(db.String(255), nullable=True)
-    artist = db.Column(db.String(255), nullable=True)
-    album = db.Column(db.String(255), nullable=True)
-    duration = db.Column(db.Float, nullable=True)
-    item_metadata = db.Column("metadata", Text, nullable=True)
-    cues = db.Column(Text, nullable=True)
-    created_at = db.Column(db.DateTime, default=datetime.utcnow, nullable=False)
-
-    session = db.relationship("PlaybackSession", backref="queue_items")
-
-
 class LogEntry(db.Model):
     __tablename__ = "log_entry"
 
@@ -383,20 +367,6 @@ class NowPlayingState(db.Model):
     __tablename__ = "now_playing_state"
 
     id = db.Column(db.Integer, primary_key=True)
-    session_id = db.Column(db.Integer, nullable=True)
-    queue_item_id = db.Column(db.Integer, nullable=True)
-    item_type = db.Column(db.String(32), nullable=True)
-    kind = db.Column(db.String(32), nullable=True)
-    title = db.Column(db.String(255), nullable=True)
-    artist = db.Column(db.String(255), nullable=True)
-    duration = db.Column(db.Float, nullable=True)
-    item_metadata = db.Column("metadata", Text, nullable=True)
-    status = db.Column(db.String(32), nullable=True)
-    started_at = db.Column(db.DateTime, nullable=True)
-    cue_in = db.Column(db.Float, nullable=True)
-    cue_out = db.Column(db.Float, nullable=True)
-    fade_out = db.Column(db.Float, nullable=True)
-    cues = db.Column(Text, nullable=True)
     override_enabled = db.Column(db.Boolean, default=False, nullable=False)
     updated_at = db.Column(db.DateTime, default=datetime.utcnow, nullable=False)
 
@@ -416,17 +386,6 @@ class DJAbsence(db.Model):
     created_at = db.Column(db.DateTime, default=datetime.utcnow, nullable=False)
 
     show = db.relationship("Show", backref="absences")
-
-
-class DJHandoffNote(db.Model):
-    __tablename__ = "dj_handoff_note"
-
-    id = db.Column(db.Integer, primary_key=True)
-    author_name = db.Column(db.String(255), nullable=False)
-    author_email = db.Column(db.String(255), nullable=True)
-    show_name = db.Column(db.String(128), nullable=True)
-    notes = db.Column(db.Text, nullable=False)
-    created_at = db.Column(db.DateTime, default=datetime.utcnow, nullable=False)
 
 
 class NewsType(db.Model):
@@ -496,25 +455,6 @@ class MusicAnalysis(db.Model):
     missing_tags = db.Column(db.Boolean, default=False, nullable=False)
     created_at = db.Column(db.DateTime, default=datetime.utcnow, nullable=False)
     updated_at = db.Column(db.DateTime, default=datetime.utcnow, nullable=False)
-
-
-class MusicCue(db.Model):
-    __tablename__ = "music_cue"
-
-    id = db.Column(db.Integer, primary_key=True)
-    path = db.Column(db.String(500), unique=True, nullable=False)
-    cue_in = db.Column(db.Float, nullable=True)
-    intro = db.Column(db.Float, nullable=True)
-    outro = db.Column(db.Float, nullable=True)
-    cue_out = db.Column(db.Float, nullable=True)
-    loop_in = db.Column(db.Float, nullable=True)
-    loop_out = db.Column(db.Float, nullable=True)
-    hook_in = db.Column(db.Float, nullable=True)
-    hook_out = db.Column(db.Float, nullable=True)
-    start_next = db.Column(db.Float, nullable=True)
-    fade_in = db.Column(db.Float, nullable=True)
-    fade_out = db.Column(db.Float, nullable=True)
-    updated_at = db.Column(db.DateTime, default=datetime.utcnow, onupdate=datetime.utcnow, nullable=False)
 
 
 class SavedSearch(db.Model):

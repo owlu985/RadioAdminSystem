@@ -56,7 +56,6 @@ from .models import (
     ArchivistRipResult,
     LogSheet,
     ShowRun,
-    DJHandoffNote,
     Plugin,
     MarathonEvent,
     MusicAnalysis,
@@ -78,8 +77,6 @@ from app.auth_utils import (
 from app.services.library.music_search import (
     search_music,
     get_track,
-    load_cue,
-    save_cue,
     update_metadata,
     get_library_editor_index,
     _read_tags,
@@ -465,8 +462,8 @@ def _collect_recordings(
         root = os.path.join(base_root, period_folder_name(period))
         if not os.path.isdir(root):
             return []
-    show_filter = _normalize_key(show)
-    dj_filter = _normalize_key(dj)
+    from app.services.show_identity import matches_label, recording_aliases
+    show_aliases, dj_aliases = recording_aliases() if show or dj else ({}, {})
 
     entries: list[RecordingEntry] = []
     missed_statuses = load_missed_statuses(base_root)
@@ -491,9 +488,10 @@ def _collect_recordings(
             )
             if entry.flagged_missed and not include_missed:
                 continue
-            if show_filter and entry.show_key != show_filter:
+            if show and not matches_label(entry.show_name, show, show_aliases):
                 continue
-            if dj_filter and entry.dj_key != dj_filter:
+            if dj and not any(matches_label(name, dj, dj_aliases)
+                              for name in [entry.dj_name, *split_dj_names(entry.dj_name)]):
                 continue
             entries.append(entry)
     entries.sort(key=lambda item: item.modified_at, reverse=True)
@@ -505,10 +503,10 @@ def _resolve_recording_path(token: str) -> str | None:
         decoded = decode_media_token(token)
     except Exception:
         return None
-    full = os.path.normcase(os.path.abspath(os.path.normpath(decoded)))
+    full = os.path.abspath(os.path.normpath(decoded))
     root = os.path.normcase(os.path.abspath(os.path.normpath(_recordings_root())))
     try:
-        within_root = os.path.commonpath([full, root]) == root
+        within_root = os.path.normcase(os.path.commonpath([full, root])) == root
     except ValueError:
         within_root = False
     if not within_root or not os.path.isfile(full):
@@ -524,33 +522,36 @@ def _portal_response(response):
 
 
 def _portal_show_keys(dj: DJ) -> set[str]:
+    from app.services.show_identity import identity_index, name_key, show_title
     shows = list(dj.shows or [])
     primary = Show.query.filter_by(host_first_name=dj.first_name, host_last_name=dj.last_name).all()
     by_id = {show.id: show for show in shows + primary}
-    return {
-        _normalize_key(show.show_name or f"{show.host_first_name} {show.host_last_name}")
-        for show in by_id.values()
-    }
+    keys = {name_key(show_title(show)) for show in by_id.values()}
+    aliases = identity_index(Show.query.all(), show_title)
+    return keys | {alias for alias, target in aliases.items() if target in keys}
 
 
-def _portal_can_access_entry(dj: DJ, entry: RecordingEntry, allowed_shows: set[str]) -> bool:
+def _portal_can_access_entry(dj: DJ, entry: RecordingEntry, allowed_shows: set[str], dj_aliases: dict) -> bool:
+    from app.services.show_identity import dj_name, matches_label, name_key
     if entry.is_legacy:
         # Legacy imports have host metadata but no corresponding schedule rows.
         # Match individual hosts exactly, including recordings with co-hosts.
-        dj_key = _normalize_key(f"{dj.first_name} {dj.last_name}")
-        return dj_key in {_normalize_key(name) for name in split_dj_names(entry.dj_name)}
-    return entry.show_key in allowed_shows
+        return any(matches_label(name, dj_name(dj), dj_aliases) for name in split_dj_names(entry.dj_name))
+    return name_key(entry.show_name) in allowed_shows
 
 
 def _portal_entries(access, *, show=None, period=None) -> list[RecordingEntry]:
+    from app.services.show_identity import dj_name, identity_index
     allowed = _portal_show_keys(access.dj)
+    aliases = identity_index(DJ.query.all(), dj_name)
     return [
         entry for entry in _collect_recordings(show=show, period=period)
-        if _portal_can_access_entry(access.dj, entry, allowed)
+        if _portal_can_access_entry(access.dj, entry, allowed, aliases)
     ]
 
 
 def _portal_entry(access, token: str) -> RecordingEntry | None:
+    from app.services.show_identity import dj_name, identity_index
     full = _resolve_recording_path(token)
     if not full:
         return None
@@ -563,7 +564,8 @@ def _portal_entry(access, token: str) -> RecordingEntry | None:
         period_folders=set(period_map),
         root=_recordings_root(),
     )
-    return entry if _portal_can_access_entry(access.dj, entry, _portal_show_keys(access.dj)) else None
+    aliases = identity_index(DJ.query.all(), dj_name) if entry.is_legacy else {}
+    return entry if _portal_can_access_entry(access.dj, entry, _portal_show_keys(access.dj), aliases) else None
 
 
 def _require_portal_access():
@@ -571,11 +573,6 @@ def _require_portal_access():
     if not access:
         abort(403, description="Enter a valid DJ recording access code.")
     return access
-
-
-@main_bp.route("/psa/player")
-def psa_player():
-    return redirect(url_for("main.show_automator"))
 
 
 @main_bp.route("/dj/autodj")
@@ -587,12 +584,7 @@ def autodj_menu():
 
 @main_bp.route("/dj/tools")
 def dj_tools():
-    notes = DJHandoffNote.query.order_by(DJHandoffNote.created_at.desc()).limit(10).all()
-    shows = [
-        {"id": show.id, "display": show_display_title(show)}
-        for show in Show.query.order_by(Show.show_name, Show.host_last_name).all()
-    ]
-    resp = make_response(render_template("dj_tools.html", notes=notes, shows=shows))
+    resp = make_response(render_template("dj_tools.html"))
     resp.headers["X-Robots-Tag"] = "noindex, nofollow"
     return resp
 
@@ -666,61 +658,10 @@ def dj_library_playlist_download(filename: str):
     return send_from_directory(export_dir, filename, mimetype="text/plain", as_attachment=True)
 
 
-@main_bp.route("/dj/show-automator")
-def show_automator():
-    psa_root = _psa_library_root()
-    imaging_root = _imaging_library_root()
-    resp = make_response(render_template("show_automating_player.html", psa_root=psa_root, imaging_root=imaging_root))
-    resp.headers["X-Robots-Tag"] = "noindex, nofollow"
-    return resp
-
-
-@main_bp.route("/help/tutorial")
-def tutorial_page():
-    return render_template("tutorial.html")
-
-
-@main_bp.route("/dj/handoff", methods=["GET", "POST"])
-@login_required
-def dj_handoff_notes():
-    shows = [
-        {"id": show.id, "display": show_display_title(show)}
-        for show in Show.query.order_by(Show.show_name, Show.host_last_name).all()
-    ]
-    if request.method == "POST":
-        notes = (request.form.get("notes") or "").strip()
-        show_id = request.form.get("show_id", type=int)
-        if not notes:
-            flash("Please add a handoff note before saving.", "warning")
-            redirect_to = request.form.get("redirect_to")
-            if redirect_to and redirect_to.startswith("/") and "//" not in redirect_to:
-                return redirect(redirect_to)
-            return redirect(url_for("main.dj_handoff_notes"))
-        show_name = None
-        if show_id:
-            show = Show.query.get(show_id)
-            show_name = show_display_title(show) if show else None
-        note = DJHandoffNote(
-            author_name=session.get("display_name") or session.get("user_email") or "Staff",
-            author_email=session.get("user_email"),
-            show_name=show_name,
-            notes=notes,
-        )
-        db.session.add(note)
-        db.session.commit()
-        flash("Handoff note saved.", "success")
-        redirect_to = request.form.get("redirect_to")
-        if redirect_to and redirect_to.startswith("/") and "//" not in redirect_to:
-            return redirect(redirect_to)
-        return redirect(url_for("main.dj_handoff_notes"))
-
-    notes = DJHandoffNote.query.order_by(DJHandoffNote.created_at.desc()).limit(50).all()
-    return render_template("dj_handoff.html", notes=notes, shows=shows)
-
-
 @main_bp.route("/recordings")
 @permission_required({"logs:view"})
 def recordings_manage():
+    from app.services.show_identity import dj_name, filter_labels, show_title
     show_missed = request.args.get("show_missed") == "1"
     show_filter = (request.args.get("show") or "").strip() or None
     dj_filter = (request.args.get("dj") or "").strip() or None
@@ -733,8 +674,8 @@ def recordings_manage():
         period_param = current_recording_period()
     entries = _collect_recordings(show=show_filter, dj=dj_filter, period=period_param, include_missed=show_missed)
     available_entries = _collect_recordings(period=period_param, include_missed=show_missed)
-    shows = sorted({entry.show_name for entry in available_entries})
-    djs = sorted({entry.dj_name for entry in available_entries})
+    shows = filter_labels((entry.show_name for entry in available_entries), Show.query.all(), show_title)
+    djs = filter_labels((entry.dj_name for entry in available_entries), DJ.query.all(), dj_name)
     total_entries = len(entries)
     total_pages = max(math.ceil(total_entries / RECORDINGS_PAGE_SIZE), 1)
     if page > total_pages:
@@ -815,6 +756,7 @@ def audit_period_dates():
 @main_bp.post("/shows/audit/clear-probe-missed/<int:run_id>")
 @permission_required({"logs:edit"})
 def clear_probe_missed(run_id):
+    from app.services.station_log import invalidate_audit_window
     run = db.session.get(ShowRun, run_id)
     if not run:
         abort(404)
@@ -823,6 +765,7 @@ def clear_probe_missed(run_id):
     clear_probe_status(root, identity)
     for matching_run in flagged_runs_for_airing(identity):
         matching_run.flagged_missed = False
+    invalidate_audit_window(identity)
     db.session.commit()
     if request.accept_mimetypes.best == "application/json":
         return jsonify({"cleared": True})
@@ -836,6 +779,7 @@ def clear_probe_missed(run_id):
 @main_bp.post("/recordings/missed/<path:token>")
 @permission_required({"logs:edit"})
 def recording_missed(token):
+    from app.services.station_log import invalidate_audit_window
     full = _resolve_recording_path(token)
     if not full or not full.lower().endswith((".mp3", ".wav", ".m4a", ".aac")):
         abort(404)
@@ -879,6 +823,7 @@ def recording_missed(token):
     ).all():
         if (airing_key(run.show_name), localize_datetime(run.start_time).date()) == identity:
             run.flagged_missed = flagged
+    invalidate_audit_window(identity)
     db.session.commit()
     if request.accept_mimetypes.best == "application/json":
         return jsonify({"flagged_missed": flagged})
@@ -1222,6 +1167,7 @@ def dj_recordings_logout():
 
 @main_bp.route("/dj-recordings/archive")
 def dj_recordings_archive():
+    from app.services.show_identity import filter_labels, identity_index, matches_label, show_title
     access = _require_portal_access()
     show_filter = (request.args.get("show") or "").strip() or None
     period = request.args.get("period") or current_recording_period()
@@ -1229,8 +1175,10 @@ def dj_recordings_archive():
     if period not in periods and period != ALL_PERIODS_VALUE:
         period = current_recording_period()
     available = _portal_entries(access, period=period)
-    shows = sorted({entry.show_name for entry in available})
-    entries = [entry for entry in available if not show_filter or entry.show_key == _normalize_key(show_filter)]
+    show_rows = Show.query.all()
+    shows = filter_labels((entry.show_name for entry in available), show_rows, show_title)
+    aliases = identity_index(show_rows, show_title)
+    entries = [entry for entry in available if not show_filter or matches_label(entry.show_name, show_filter, aliases)]
     page = max(request.args.get("page", 1, type=int), 1)
     total_pages = max(math.ceil(len(entries) / RECORDINGS_PAGE_SIZE), 1)
     page = min(page, total_pages)
@@ -2008,6 +1956,7 @@ def bulk_add_shows():
 @admin_required
 def edit_dj(dj_id):
     from app.models import Show
+    from app.services.show_identity import dj_name, merge_aliases, show_title
     dj = DJ.query.get_or_404(dj_id)
     if request.method == "POST":
         upload_dir = current_app.config.get("DJ_PHOTO_UPLOAD_DIR") or os.path.join(current_app.instance_path, "dj_photos")
@@ -2019,8 +1968,15 @@ def edit_dj(dj_id):
             stored_name = f"{secrets.token_hex(8)}_{fname}"
             file.save(os.path.join(upload_dir, stored_name))
             photo_url = url_for("main.dj_photo", filename=stored_name, _external=True)
+        previous_name = dj_name(dj)
+        primary_shows = Show.query.filter_by(host_first_name=dj.first_name, host_last_name=dj.last_name).all()
         dj.first_name = request.form.get("first_name").strip()
         dj.last_name = request.form.get("last_name").strip()
+        dj.aliases = merge_aliases(request.form.get("aliases", dj.aliases), dj_name(dj), previous_name)
+        for show in primary_shows:
+            previous_title = show_title(show)
+            show.host_first_name, show.host_last_name = dj.first_name, dj.last_name
+            show.aliases = merge_aliases(show.aliases, show_title(show), previous_title)
         dj.bio = request.form.get("bio")
         dj.description = request.form.get("description")
         dj.photo_url = photo_url
@@ -2030,6 +1986,7 @@ def edit_dj(dj_id):
         selected = request.form.getlist("show_ids")
         dj.shows = Show.query.filter(Show.id.in_(selected)).all() if selected else []
         db.session.commit()
+        refresh_schedule()
         flash("DJ updated.", "success")
         return redirect(url_for("main.list_djs"))
 
@@ -2557,79 +2514,6 @@ def music_edit_page():
     return render_template("music_edit.html", track=track, error=None)
 
 
-@main_bp.route("/music/cue", methods=["GET", "POST"])
-@permission_required({"music:edit"})
-def music_cue_page():
-    path = request.values.get("path")
-    if not path:
-        return render_template("music_edit.html", track=None, error="Missing path for cue editor")
-    raw_track = _read_tags(path)
-    track = raw_track.copy() if raw_track else None
-    analysis = MusicAnalysis.query.filter_by(path=path).first()
-    analysis_ready = bool(analysis and analysis.peaks and analysis.duration_seconds is not None)
-    if track and analysis:
-        track.update({
-            "duration_seconds": analysis.duration_seconds,
-            "peak_db": analysis.peak_db,
-            "rms_db": analysis.rms_db,
-            "peaks": json.loads(analysis.peaks) if analysis.peaks else None,
-            "bitrate": track.get("bitrate") or analysis.bitrate,
-            "hash": analysis.hash,
-            "missing_tags": analysis.missing_tags,
-        })
-    elif track:
-        track.setdefault("duration_seconds", None)
-        track.setdefault("peak_db", None)
-        track.setdefault("rms_db", None)
-        track.setdefault("peaks", None)
-    try:
-        safe_path = _safe_music_path(path)
-    except Exception:
-        safe_path = None
-    if safe_path:
-        _ensure_transcoded_mp3(safe_path)
-    cue_obj = load_cue(path)
-    cue = {
-        "cue_in": cue_obj.cue_in if cue_obj else None,
-        "intro": cue_obj.intro if cue_obj else None,
-        "loop_in": cue_obj.loop_in if cue_obj else None,
-        "loop_out": cue_obj.loop_out if cue_obj else None,
-        "hook_in": cue_obj.hook_in if cue_obj else None,
-        "hook_out": cue_obj.hook_out if cue_obj else None,
-        "start_next": cue_obj.start_next if cue_obj else None,
-        "outro": cue_obj.outro if cue_obj else None,
-        "cue_out": cue_obj.cue_out if cue_obj else None,
-    }
-    cue_ready = cue_obj is not None
-    if request.method == "POST":
-        payload = {}
-        for field in [
-            "cue_in",
-            "intro",
-            "loop_in",
-            "loop_out",
-            "hook_in",
-            "hook_out",
-            "start_next",
-            "outro",
-            "cue_out",
-        ]:
-            raw = request.form.get(field)
-            if raw is None or raw == "" or raw.lower() == "none":
-                payload[field] = None
-                continue
-            try:
-                payload[field] = float(raw)
-            except ValueError:
-                payload[field] = None
-        cue_obj = save_cue(path, payload)
-        cue.update(payload)
-        flash("CUE points saved.", "success")
-        return redirect(url_for("main.music_cue_page", path=path))
-    needs_generation = bool(track and (not analysis_ready or not cue_ready))
-    return render_template("music_cue.html", track=track, cue=cue, needs_generation=needs_generation)
-
-
 @main_bp.route("/production/live-reads", methods=["GET", "POST"])
 @permission_required({"news:edit"})
 def live_read_cards():
@@ -2843,6 +2727,7 @@ def edit_show(id):
     """Route to edit an existing show."""
 
     show = Show.query.get_or_404(id)
+    from app.services.show_identity import merge_aliases, show_title
     try:
         if request.method == 'POST':
             selected_days = request.form.getlist('days_of_week')
@@ -2859,6 +2744,7 @@ def edit_show(id):
             selected_djs = request.form.getlist('dj_ids')
             cohost_ids = [dj_id for dj_id in selected_djs if str(dj_id) != str(primary_dj_id)]
             dj_objs = DJ.query.filter(DJ.id.in_(cohost_ids), DJ.is_archived.is_(False)).all() if cohost_ids else []
+            previous_title = show_title(show)
             show.show_name = request.form.get('show_name')
             show.genre = request.form.get('genre')
             show.description = request.form.get('description')
@@ -2866,6 +2752,7 @@ def edit_show(id):
             show.is_temporary = 'is_temporary' in request.form
             show.host_first_name = primary_dj.first_name
             show.host_last_name = primary_dj.last_name
+            show.aliases = merge_aliases(request.form.get("aliases", show.aliases), show_title(show), previous_title)
             show.start_date = datetime.strptime(request.form['start_date'], '%Y-%m-%d').date()
             show.end_date = datetime.strptime(request.form['end_date'], '%Y-%m-%d').date()
             show.start_time = datetime.strptime(request.form['start_time'].strip(), '%H:%M').time()
@@ -2906,6 +2793,37 @@ def edit_show(id):
         logger.error(f"Error editing show: {e}")
         flash(f"Error editing show: {e}", "danger")
         return redirect(url_for('main.shows'))
+
+
+@main_bp.post("/shows/<int:show_id>/suspension")
+@permission_required({"schedule:edit"})
+def set_show_suspension(show_id):
+    from app.scheduler import run_radiodj_now_playing_job, run_show_transition_job, stop_active_show_recording
+    from app.services.show_identity import show_title
+
+    show = Show.query.get_or_404(show_id)
+    action = request.form.get("suspend")
+    if action not in {"0", "1"}:
+        abort(400, description="Choose whether to suspend or resume the show.")
+    suspended = action == "1"
+    active_show = get_current_show() if suspended else None
+    show.set_suspended(suspended, datetime.now(get_config_timezone()).replace(tzinfo=None))
+    db.session.commit()
+    if suspended:
+        stop_active_show_recording(show_id=show.id, reason="show suspended")
+        if active_show and active_show.id == show.id and not get_current_show():
+            try:
+                client = RadioDJClient()
+                if client.enabled:
+                    client.set_autodj(True)
+            except Exception:
+                logger.exception("Unable to enable AutoDJ after suspending %s", show_title(show))
+                flash("The show is suspended. RadioDJ could not confirm that AutoDJ was enabled.", "warning")
+            run_radiodj_now_playing_job(clear_show_metadata=True)
+    refresh_schedule()
+    run_show_transition_job()
+    flash(f"{show_title(show)} {'suspended' if suspended else 'resumed'}.", "success")
+    return redirect(url_for("main.shows"))
 
 
 @main_bp.route('/plugins')

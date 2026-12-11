@@ -36,7 +36,6 @@
             <a class="nav-link dropdown-toggle" href="#" role="button" data-bs-toggle="dropdown">Shows</a>
               <ul class="dropdown-menu">
               {% if can_view('schedule:view') %}<li><a class="dropdown-item" href="{{ url_for('main.shows') }}">Schedule</a></li>{% endif %}
-              <li><a class="dropdown-item" href="{{ url_for('main.schedule_grid') }}">Public Schedule Grid</a></li>
               {% if can_view('logs:view') %}
                 <li><a class="dropdown-item" href="{{ url_for('main.recordings_manage') }}">Recordings & Logs</a></li>
                 <li><a class="dropdown-item" href="{{ url_for('station_log.index') }}">Master Station Log</a></li>
@@ -58,7 +57,8 @@
             </ul>
           </li>
           {% endif %}
-          {% set ops_menu = can_view('news:view') or can_view('news:edit') or can_view('schedule:marathon') or can_view('plugins:manage') or can_view('settings:edit') or can_view('users:manage') %}
+          {% set analytics_access = can_access_analytics() %}
+          {% set ops_menu = analytics_access or can_view('news:view') or can_view('news:edit') or can_view('schedule:marathon') or can_view('plugins:manage') or can_view('settings:edit') or can_view('users:manage') %}
           {% if ops_menu %}
           <li class="nav-item dropdown">
             <a class="nav-link dropdown-toggle" href="#" role="button" data-bs-toggle="dropdown">Ops</a>
@@ -70,6 +70,7 @@
               {% if can_view('news:edit') %}<li><a class="dropdown-item" href="{{ url_for('main.live_read_cards') }}">Live Read Cards</a></li>{% endif %}
               <li><hr class="dropdown-divider"></li>
               <li><h6 class="dropdown-header">Digital & Social</h6></li>
+              {% if analytics_access %}<li><a class="dropdown-item" href="{{ url_for('main.listeners_report') }}">Analytics</a></li>{% endif %}
               {% if can_view('plugins:manage') %}<li><a class="dropdown-item" href="{{ url_for('main.plugins_home') }}">Plugins</a></li>{% endif %}
               <li><hr class="dropdown-divider"></li>
               <li><h6 class="dropdown-header">Admin</h6></li>
@@ -84,21 +85,16 @@
               <li><a class="dropdown-item" href="{{ url_for('main.dj_tools') }}" target="_blank">DJ Dashboard</a></li>
               <li><a class="dropdown-item" href="{{ url_for('logs.submit_log') }}" target="_blank">Public Logger</a></li>
               <li><a class="dropdown-item" href="{{ url_for('main.dj_absence_submit') }}" target="_blank">DJ Absence Form</a></li>
-              <li><a class="dropdown-item" href="{{ url_for('main.show_automator') }}" target="_blank" rel="nofollow">Show Automator</a></li>
-              <li><a class="dropdown-item" href="{{ url_for('main.tutorial_page') }}">Tutorials & Tips</a></li>
             </ul>
           </li>
           <li class="nav-item"><a class="nav-link" href="{{ url_for('main.api_docs_page') }}">API Docs</a></li>
         {% else %}
-          <li class="nav-item"><a class="nav-link" href="{{ url_for('main.schedule_grid') }}">Schedule</a></li>
           <li class="nav-item dropdown">
             <a class="nav-link dropdown-toggle" href="#" role="button" data-bs-toggle="dropdown">DJ Tools</a>
             <ul class="dropdown-menu">
               <li><a class="dropdown-item" href="{{ url_for('main.dj_tools') }}">DJ Dashboard</a></li>
               <li><a class="dropdown-item" href="{{ url_for('logs.submit_log') }}">Public Logger</a></li>
               <li><a class="dropdown-item" href="{{ url_for('main.dj_absence_submit') }}">DJ Absence Form</a></li>
-              <li><a class="dropdown-item" href="{{ url_for('main.show_automator') }}" rel="nofollow">Show Automator</a></li>
-              <li><a class="dropdown-item" href="{{ url_for('main.tutorial_page') }}">Tutorials & Tips</a></li>
             </ul>
           </li>
         {% endif %}

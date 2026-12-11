@@ -9,7 +9,7 @@ from flask import current_app, url_for
 import mutagen  # type: ignore
 
 from app.models import ImagingAsset, PsaAsset, db
-from app.services.library.music_search import load_cue  # type: ignore[attr-defined]
+from app.services.library.music_search import _read_radiodj_cue_tag
 
 
 AUDIO_EXTS = (".mp3", ".flac", ".m4a", ".wav", ".ogg")
@@ -332,20 +332,7 @@ def list_media(
         except Exception:
             duration = None
 
-        cues: Dict[str, Optional[float]] = {}
-        cue_obj = load_cue(path)
-        if cue_obj:
-            cues.update({
-                "cue_in": cue_obj.cue_in,
-                "intro": cue_obj.intro,
-                "outro": cue_obj.outro,
-                "cue_out": cue_obj.cue_out,
-                "loop_in": cue_obj.loop_in,
-                "loop_out": cue_obj.loop_out,
-                "hook_in": cue_obj.hook_in,
-                "hook_out": cue_obj.hook_out,
-                "start_next": cue_obj.start_next,
-            })
+        cues = _read_radiodj_cue_tag(path)
         cues.update({
             key: meta.get(key)
             for key in ["cue_in", "cue_out", "intro", "outro", "loop_in", "loop_out", "hook_in", "hook_out", "start_next"]

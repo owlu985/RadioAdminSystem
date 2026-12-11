@@ -63,10 +63,10 @@ def index():
     session.setdefault("station_log_csrf", secrets.token_urlsafe(32))
     rows = _read_rows(day)
     page = max(1, request.args.get("page", 1, type=int))
-    start, end = logs.day_bounds(day)
-    airings = StationLogAiring.query.filter(StationLogAiring.starts_at < end,
-        StationLogAiring.ends_at > start).order_by(StationLogAiring.starts_at).all()
-    for airing in airings:
+    airings = []
+    for airing, _, status in logs.audited_airings(day):
+        airing.audit_status = status
+        airings.append(airing)
         airing.local_start = airing.starts_at.replace(tzinfo=timezone.utc).astimezone(logs.station_zone()).isoformat(timespec="minutes")
         airing.local_end = airing.ends_at.replace(tzinfo=timezone.utc).astimezone(logs.station_zone()).isoformat(timespec="minutes")
     for row in rows:

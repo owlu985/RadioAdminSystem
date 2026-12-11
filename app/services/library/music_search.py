@@ -24,7 +24,7 @@ except Exception:  # noqa: BLE001
 
 from sqlalchemy.exc import DBAPIError, StatementError
 
-from app.models import db, MusicAnalysis, MusicCue
+from app.models import db, MusicAnalysis
 
 
 AUDIO_EXTS = (".mp3", ".flac", ".m4a", ".wav", ".ogg")
@@ -175,6 +175,13 @@ def build_music_index(existing: Optional[Dict] = None) -> Dict:
     return payload
 
 
+def read_existing_music_index() -> Dict:
+    """Return the saved index without scanning the NAS."""
+    root = current_app.config.get("NAS_MUSIC_ROOT")
+    index = _load_music_index_file()
+    return index if root and index.get("root") == root else {}
+
+
 def get_music_index(refresh: bool = False) -> Dict:
     ttl = current_app.config.get("MUSIC_INDEX_TTL", 60)
     root = current_app.config.get("NAS_MUSIC_ROOT")
@@ -237,37 +244,6 @@ def build_library_editor_index(index: Dict | None = None) -> Dict:
     entries = list(index.get("files", {}).values())
     recent_days = current_app.config.get("LIBRARY_EDITOR_RECENT_DAYS", 30)
     recent_cutoff = time.time() - (recent_days * 86400)
-    cue_fields = (
-        "cue_in",
-        "intro",
-        "outro",
-        "cue_out",
-        "loop_in",
-        "loop_out",
-        "hook_in",
-        "hook_out",
-        "start_next",
-        "fade_in",
-        "fade_out",
-    )
-    normalized_paths = {
-        _utf8_safe_text(entry.get("path"))
-        for entry in entries
-        if entry.get("path")
-    }
-    cues_by_path: Dict[str, Dict[str, float]] = {}
-    if normalized_paths:
-        # Load only cues for tracks in the music index (vastly reduces memory/DB load)
-        # Convert set to list for query (SQLAlchemy .in_() requires iterable)
-        cues = MusicCue.query.filter(MusicCue.path.in_(list(normalized_paths))).all() if normalized_paths else []
-        for cue in cues:
-            normalized_cue_path = _utf8_safe_text(cue.path)
-            cue_payload = {
-                field: getattr(cue, field)
-                for field in cue_fields
-                if getattr(cue, field) is not None
-            }
-            cues_by_path[normalized_cue_path] = cue_payload
     artists_map: Dict[str, Dict[str, Dict]] = {}
     genres_map: Dict[str, Dict] = {}
     compilation_label = "Various Artists / Compilations"
@@ -280,7 +256,6 @@ def build_library_editor_index(index: Dict | None = None) -> Dict:
         album = entry.get("album") or "Unknown Album"
         year = entry.get("year")
         genre = entry.get("genre") or "Unknown Genre"
-        cues = cues_by_path.get(_utf8_safe_text(path), {})
         is_recent = (entry.get("mtime") or 0) >= recent_cutoff
         is_compilation = (
             _is_compilation(album_artist)
@@ -304,8 +279,6 @@ def build_library_editor_index(index: Dict | None = None) -> Dict:
             "folder": entry.get("folder"),
             "track_num": entry.get("track_num"),
             "disc_num": entry.get("disc_num"),
-            "cues": cues,
-            "missing_cues": not bool(cues),
             "is_recent": is_recent,
         }
         artist_bucket = artists_map.setdefault(browse_artist, {})
@@ -946,75 +919,6 @@ def _audio_stats(path: str) -> Tuple[Optional[float], Optional[float], Optional[
         return None, None, None, None
 
 
-def detect_audio_cues(
-    path: str,
-    start_threshold: float = -30.0,
-    mix_threshold: float = -15.0,
-    end_threshold: float = -30.0,
-    chunk_ms: int = 50,
-) -> Dict[str, float]:
-    """Best-effort cue detection when tags are missing.
-
-    Returns a dict that may include cue_in (start), start_next (mix point), and
-    cue_out (end) using RadioDJ-style defaults. Only returned keys should be
-    merged into existing cues when they are absent.
-    """
-
-    if not AudioSegment:
-        return {}
-
-    try:
-        audio = AudioSegment.from_file(path)
-    except Exception:
-        return {}
-
-    duration_sec = len(audio) / 1000.0 if audio else 0.0
-    start_at: Optional[float] = None
-    mix_at: Optional[float] = None
-    end_at: Optional[float] = None
-
-    # Walk the waveform in fixed windows to approximate cues.
-    for idx, pos in enumerate(range(0, len(audio), chunk_ms)):
-        window = audio[pos : pos + chunk_ms]
-        if not window:
-            continue
-        try:
-            level = window.dBFS if window.rms else -120.0
-        except Exception:
-            level = -120.0
-
-        ts = idx * (chunk_ms / 1000.0)
-
-        if start_at is None and level >= start_threshold:
-            start_at = ts
-
-        if level >= mix_threshold:
-            mix_at = ts
-
-        if level >= end_threshold:
-            end_at = ts + (chunk_ms / 1000.0)
-
-    cues: Dict[str, float] = {}
-    if start_at is not None:
-        cues["cue_in"] = max(0.0, start_at)
-    if end_at is not None:
-        cues["cue_out"] = min(duration_sec, end_at)
-    if mix_at is not None:
-        cues["start_next"] = min(duration_sec, mix_at)
-    return cues
-
-
-def auto_fill_missing_cues(path: str, cues: Dict[str, Optional[float]]) -> Dict[str, Optional[float]]:
-    """Fill missing start/end/mix cues using audio analysis thresholds."""
-
-    detected = detect_audio_cues(path)
-    merged = cues.copy()
-    for key in ("cue_in", "cue_out", "start_next"):
-        if merged.get(key) is None and key in detected:
-            merged[key] = detected[key]
-    return merged
-
-
 def _hash_file(path: str) -> Optional[str]:
     try:
         h = hashlib.md5()
@@ -1643,127 +1547,6 @@ def queues_snapshot():
     tracks = scan_library()
     metrics = find_duplicates_and_quality(tracks)
     return {"tracks": tracks, "metrics": metrics}
-
-
-def load_cue(path: str) -> Optional[MusicCue]:
-    cue = MusicCue.query.filter_by(path=path).first()
-    tag_cues = _read_radiodj_cue_tag(path)
-    if cue and tag_cues:
-        for field, val in tag_cues.items():
-            if getattr(cue, field) is None:
-                setattr(cue, field, val)
-        return cue
-    if cue:
-        return cue
-    if tag_cues:
-        return MusicCue(path=path, **tag_cues)
-    return None
-
-
-def save_cue(path: str, payload: Dict) -> MusicCue:
-    cue = load_cue(path) or MusicCue(path=path)
-    cue.cue_in = payload.get("cue_in")
-    cue.intro = payload.get("intro")
-    cue.outro = payload.get("outro")
-    cue.cue_out = payload.get("cue_out")
-    cue.loop_in = payload.get("loop_in")
-    cue.loop_out = payload.get("loop_out")
-    cue.hook_in = payload.get("hook_in")
-    cue.hook_out = payload.get("hook_out")
-    cue.start_next = payload.get("start_next")
-    cue.fade_in = payload.get("fade_in")
-    cue.fade_out = payload.get("fade_out")
-    db.session.add(cue)
-    db.session.commit()
-    _write_radiodj_cue_tag(path, payload)
-    return cue
-
-
-def _write_radiodj_cue_tag(path: str, payload: Dict) -> None:
-    """Persist cue points into the "MusicID PUID" tag RadioDJ expects.
-
-    RadioDJ stores cue data as an ampersand-delimited string inside the
-    "MusicID PUID" tag (for MP3 ID3 this is a TXXX frame; for MP4/M4A this is
-    a freeform atom; for other containers we try a generic tag). Example:
-
-    &sta=0.19&int=16.37&pin=0.42&pou=8.76&hin=39.78&hou=54.66&out=218.18&xta=220.07&end=221.30&fin=0&fou=1.22
-    """
-
-    if not mutagen:
-        return
-
-    mapping = [
-        ("sta", "cue_in"),
-        ("int", "intro"),
-        ("pin", "loop_in"),
-        ("pou", "loop_out"),
-        ("hin", "hook_in"),
-        ("hou", "hook_out"),
-        ("out", "outro"),
-        ("xta", "start_next"),
-        ("end", "cue_out"),
-        ("fin", "fade_in"),
-        ("fou", "fade_out"),
-    ]
-
-    parts = []
-    for key, field in mapping:
-        val = payload.get(field)
-        if val is None:
-            continue
-        try:
-            val_num = float(val)
-        except Exception:
-            continue
-        parts.append(f"{key}={val_num}")
-
-    tag_value = "&" + "&".join(parts) if parts else ""
-
-    try:
-        ext = os.path.splitext(path)[1].lower()
-        if ext == ".mp3":
-            try:
-                from mutagen.id3 import ID3, TXXX  # type: ignore
-            except Exception:
-                return
-            id3 = ID3(path)
-            # remove existing MusicID PUID frames
-            for frame_id in list(id3.keys()):
-                if frame_id.startswith("TXXX"):
-                    frame = id3[frame_id]
-                    if getattr(frame, "desc", "") == "MusicID PUID":
-                        del id3[frame_id]
-            if tag_value:
-                id3.add(TXXX(encoding=3, desc="MusicID PUID", text=[tag_value]))
-            id3.save()
-            return
-
-        if ext in {".m4a", ".mp4", ".m4b"}:
-            try:
-                from mutagen.mp4 import MP4, MP4FreeForm  # type: ignore
-            except Exception:
-                return
-            mp4 = MP4(path)
-            key = "----:com.apple.iTunes:MusicID PUID"
-            if tag_value:
-                mp4[key] = [MP4FreeForm(tag_value.encode("utf-8"))]
-            elif key in mp4:
-                mp4.pop(key, None)
-            mp4.save()
-            return
-
-        # Fallback for formats that support simple key/value tagging
-        audio = mutagen.File(path, easy=False)
-        if not audio:
-            return
-        if tag_value:
-            audio["MusicID PUID"] = tag_value
-        elif "MusicID PUID" in audio:
-            del audio["MusicID PUID"]
-        audio.save()
-    except Exception:
-        # Silently ignore tagging errors so cue saving still succeeds in RAMS
-        return
 
 
 def _read_radiodj_cue_tag(path: str) -> Dict[str, float]:

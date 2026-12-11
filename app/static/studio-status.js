@@ -3,7 +3,8 @@
     const zone = document.body.dataset.timezone || 'America/New_York';
     const byId = id => document.getElementById(id);
     const logo = byId('stationLogo').src;
-    let latest = null, nextStart = null, activeMarathon = true;
+    let latest = null, nextStart = null;
+    let weatherRequest = null, weatherDue = 0;
     let coverKey = null, coverChecked = 0;
     const time = value => new Intl.DateTimeFormat('en-US', {timeZone: zone, hour: 'numeric', minute: '2-digit', hour12: true}).format(new Date(value));
     const dateKey = value => new Intl.DateTimeFormat('en-CA', {timeZone: zone, year: 'numeric', month: '2-digit', day: '2-digit'}).format(new Date(value));
@@ -34,7 +35,14 @@
         shown.forEach(a => {const row = line(box, '', 'alert-row'); line(row, a.title, 'alert-title ' + a.severity); if (a.detail) line(row, a.detail, 'alert-detail');});
         document.body.classList.toggle('urgent', items.some(a => a.severity === 'critical'));
         document.body.classList.toggle('overnight', parts.hour < 7);
-        byId('screensaver').hidden = !(document.body.dataset.screensaver === 'true' && parts.hour < 7 && !activeMarathon && latest && latest.now.status !== 'on_air' && !items.length);
+        const screensaver = byId('screensaver');
+        const standby = document.body.dataset.screensaver === 'true' && parts.hour < 7
+            && latest && !latest.now.marathon && latest.now.status !== 'on_air' && !items.length;
+        if (standby && screensaver.hidden) {
+            weatherRequest?.abort();
+            weatherDue = 0;
+        }
+        screensaver.hidden = !standby;
     }
     function formatClock(value) {
         const [h, m] = String(value || '').split(':').map(Number);
@@ -48,17 +56,18 @@
         const noInput = (m.alerts || []).some(a => a.code === '02');
         byId('audioState').textContent = noInput ? 'NO INPUT DETECTED' : n.status === 'automation' ? 'AUTOMATION ACTIVE' : m.stream_up === true ? 'AUDIO DETECTED' : 'AUDIO · CHECKING';
         byId('audioState').className = noInput ? 'critical' : '';
-        const live = n.status === 'on_air' && n.show, auto = n.status === 'automation' && n.track;
+        const live = n.status === 'on_air' && n.show, auto = n.status === 'automation';
+        const track = auto && n.track?.is_music ? n.track : null;
         byId('mode').textContent = live ? 'SCHEDULED LIVE SHOW' : auto ? 'AUTOMATION · NOW PLAYING' : 'AUTOMATION STATUS UNAVAILABLE';
-        byId('trackTitle').textContent = live ? n.show.name : auto ? (n.track.title || 'Station programming') : 'Waiting for playback status';
-        byId('trackArtist').textContent = live ? n.show.host : auto ? (n.track.artist || '') : '';
+        byId('trackTitle').textContent = live ? n.show.name : track?.title || (auto ? 'Station programming' : 'Waiting for playback status');
+        byId('trackArtist').textContent = live ? n.show.host : track?.artist || '';
         byId('showWindow').hidden = !live;
         if (live) {const w = n.show.window; byId('showWindow').textContent = w.start_at ? `${time(w.start_at)}–${time(w.end_at)}` : `${formatClock(w.start_time)}–${formatClock(w.end_time)}`;}
-        byId('cover').hidden = !auto;
-        if (auto) {
-            const hasCover = n.track.is_music && n.track.cover_url;
+        byId('cover').hidden = !track;
+        if (track) {
+            const hasCover = track.cover_url;
             byId('cover').classList.toggle('station-art', !hasCover);
-            const target = hasCover ? window.ramsUrl(n.track.cover_url) : logo;
+            const target = hasCover ? window.ramsUrl(track.cover_url) : logo;
             if (target !== coverKey || (hasCover && Date.now() - coverChecked >= 300000)) {
                 coverKey = target;
                 coverChecked = Date.now();
@@ -75,7 +84,15 @@
         renderAlerts();
     }
     async function refresh() {
-        try {const res = await fetch(window.ramsUrl('/api/studio/status'), {cache: 'no-store', signal: AbortSignal.timeout(20000)}); if (!res.ok) throw Error(); render(await res.json());}
+        const sleeping = !byId('screensaver').hidden;
+        try {
+            const path = '/api/studio/status' + (sleeping ? '?standby=1' : '');
+            const res = await fetch(window.ramsUrl(path), {cache: 'no-store', signal: AbortSignal.timeout(20000)});
+            if (!res.ok) throw Error();
+            const data = await res.json();
+            if (!data.standby) render(data);
+            if (!data.standby && byId('screensaver').hidden && !weatherRequest && Date.now() >= weatherDue) weather();
+        }
         catch {
             latest = null; byId('streamState').textContent = 'STATION DATA UNAVAILABLE'; byId('audioState').textContent = 'AUDIO STATUS UNKNOWN';
             byId('cover').hidden = true; byId('history').hidden = true; byId('trackTitle').textContent = 'Station data unavailable'; byId('trackArtist').textContent = ''; byId('showWindow').hidden = true;
@@ -83,24 +100,19 @@
         } finally {setTimeout(refresh, 5000);}
     }
     const temp = x => x == null ? '—' : `${Math.round(x)}°`;
-    async function marathon() {
-        try {
-            const res = await fetch(window.ramsUrl('/api/schedule'), {signal: AbortSignal.timeout(10000)});
-            if (!res.ok) throw Error();
-            const data = await res.json(), now = Date.now();
-            activeMarathon = (data.events || []).some(e => e.type === 'marathon' && new Date(e.start_date).valueOf() <= now && new Date(e.end_date).valueOf() > now);
-        } catch {activeMarathon = true;}
-        finally {setTimeout(marathon, 300000);}
-    }
     async function weather() {
+        const controller = new AbortController();
+        weatherRequest = controller;
+        weatherDue = Date.now() + 300000;
         const precipitation = value => {
             if (value === null || value === undefined || value === '' || typeof value === 'boolean') return 'Precip —';
             const percent = Number(value);
             return Number.isFinite(percent) && percent >= 0 && percent <= 100 ? `${Math.round(percent)}% precip.` : 'Precip —';
         };
         try {
-            const res = await fetch(window.ramsUrl('/api/weather/tempest'), {signal: AbortSignal.timeout(12000)}); if (!res.ok) throw Error();
+            const res = await fetch(window.ramsUrl('/api/weather/tempest'), {signal: AbortSignal.any([controller.signal, AbortSignal.timeout(12000)])}); if (!res.ok) throw Error();
             const data = await res.json(); if (data.status !== 'ok') throw Error();
+            if (controller.signal.aborted) return;
             byId('temperature').textContent = temp(data.current?.temp); byId('conditions').textContent = data.current?.condition || 'Conditions unavailable';
             byId('currentPrecip').textContent = precipitation(data.current?.precip_probability);
             const days = (data.next_days || []).slice(0, 3); byId('high').textContent = '↑ High ' + temp(data.current?.high); byId('low').textContent = '↓ Low ' + temp(data.current?.low);
@@ -108,7 +120,7 @@
             days.forEach(d => {const tile = line(byId('forecast'), d.day || '', ''); const hi = document.createElement('strong'); hi.textContent = '↑ ' + temp(d.high); tile.append(hi); const lo = document.createElement('span'); lo.textContent = '↓ ' + temp(d.low); tile.append(lo); line(tile, d.condition || 'Forecast unavailable', 'forecast-condition'); line(tile, precipitation(d.precip_probability), 'forecast-precip');});
             byId('weatherChecked').textContent = `Weather fetched ${time(Date.now())}`;
         } catch {byId('temperature').textContent = '—'; byId('conditions').textContent = 'Weather unavailable'; byId('currentPrecip').textContent = ''; byId('high').textContent = '↑ High —'; byId('low').textContent = '↓ Low —'; byId('forecast').replaceChildren(); byId('weatherChecked').textContent = 'Weather unavailable';}
-        finally {setTimeout(weather, 300000);}
+        finally {weatherRequest = null;}
     }
     byId('cover').addEventListener('error', () => {
         const cover = byId('cover');
@@ -121,7 +133,7 @@
         byId('clockPeriod').textContent = clock.find(part => part.type === 'dayPeriod').value;
         const seconds = nextStart ? Math.max(0, Math.ceil((nextStart - Date.now()) / 1000)) : 0;
         byId('countdown').textContent = nextStart ? `Starts in ${Math.floor(seconds / 3600) ? Math.floor(seconds / 3600) + ':' : ''}${String(Math.floor(seconds % 3600 / 60)).padStart(2, '0')}:${String(seconds % 60).padStart(2, '0')}` : '';
-        if (latest) renderAlerts();
+        if (latest && byId('screensaver').hidden) renderAlerts();
     }
-    refresh(); weather(); marathon(); tick(); setInterval(tick, 1000);
+    refresh(); tick(); setInterval(tick, 1000);
 })();

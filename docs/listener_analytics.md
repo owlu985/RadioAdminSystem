@@ -37,3 +37,10 @@ The indexed SQLite database sits beside the existing history file at `<ICECAST_A
 ## Investigating Code 08
 
 In the master station log, expand the source on a Code 08 row for its reason, consecutive failures and last check/success timestamps. A fresh probe failure records its stage in the stream probe job health entry. Examples include an HTTP status, capture timeout, FFmpeg exit code, short audio sample, or decode error. Two consecutive failed probes raise Code 08. A missing or overdue probe heartbeat raises it independently. A successful decoded sample clears it. Silence in a successfully decoded stream still follows Code 02.
+
+
+Peak connections defaults to the highest simultaneous count in any usable sample.
+Mean concurrent is the sum of simultaneous connection counts divided by the
+number of usable samples. Valid zero-count samples count toward the denominator.
+An FFmpeg / Lavf user agent can come from a listener, recorder, relay, or monitor.
+The crawler filter leaves it in the report unless the client identifies as a crawler.

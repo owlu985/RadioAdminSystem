@@ -49,7 +49,7 @@
 </form>
 <header class="la-heading"><h2>{{ {'home':'Audience overview','shows':program or 'Show performance','reports':'Custom report','compare':'Period comparison'}[view] }}</h2>
 <p>{{ start }} through {{ end }} · {{ zone }}{% if program and view != 'shows' %} · {{ program }}{% endif %}</p></header>
-<div class="la-metrics">{% for key,label in [('average','Mean concurrent'),('peak','Peak connections'),('first_seen','First-seen connections'),('mean_age','Mean connected age (min)')] %}
+<div class="la-metrics">{% for key,label in [('peak','Peak connections'),('average','Mean concurrent'),('first_seen','First-seen connections'),('mean_age','Mean connected age (min)')] %}
 <div><span>{{ label }}</span><strong>{{ value(report[key]) }}</strong></div>{% endfor %}</div>
 <p class="la-note">{{ report.samples }} usable samples · {{ report.detailed }} with client details · {{ report.session_samples }} with session metrics.
 {% if report.skipped %}{{ report.skipped }} samples lacked detail for these filters.{% endif %}
@@ -64,7 +64,7 @@
 {% if report.samples or view=='compare' and reports[1][3].samples %}
 <section class="la-panel"><h2>{{ 'Daily comparison' if view=='compare' else 'Audience chart' }}</h2>
 <div class="la-fields"><label>Chart type<select id="chart-type"><option value="line">Line</option><option value="bar">Bar</option></select></label>
-<label>Metric<select id="chart-metric"><option value="average">Mean concurrent</option><option value="peak">Peak connections</option></select></label>
+<label>Metric<select id="chart-metric"><option value="peak" selected>Peak connections</option><option value="average">Mean concurrent</option></select></label>
 {% if view!='compare' %}<label>Breakdown<select id="chart-group">{% for name in groups if report.groups[name] %}<option {% if name==(grouping or 'Trend') %}selected{% endif %}>{{ name }}</option>{% endfor %}</select></label>{% endif %}</div>
 <div id="audience-chart" class="la-chart" tabindex="0" aria-label="Audience chart. Use left and right arrow keys to inspect values."></div>
 <output id="chart-readout" aria-live="polite"></output>
@@ -75,8 +75,9 @@
 {% if view=='shows' and not program %}<p>Select a show above to see its audience over time. The programming table lets you open a show directly.</p>{% endif %}
 {% for name,rows in report.groups.items() if (not grouping or name==grouping) and (view not in ['home','shows'] or name in ['Programming','Trend'] or grouping or program) %}
 {% if rows %}<details class="la-panel" {% if name=='Programming' and view=='shows' %}open{% endif %}><summary>{{ name }} · {{ rows|length }} {{ 'row' if rows|length==1 else 'rows' }}</summary>
-<div class="la-scroll"><table class="table table-sm"><thead><tr><th>{{ name }}</th><th>Mean concurrent</th><th>Peak</th><th>Samples</th></tr></thead>
+<div class="la-scroll"><table class="table table-sm"><thead><tr><th>{{ name }}</th><th>Peak connections</th><th>Mean concurrent</th><th>Samples</th></tr></thead>
 <tbody>{% for label,row in rows.items() %}<tr><th scope="row">{% if name=='Programming' %}<a href="{{ request.script_root }}{{ request.path }}?{{ dict(request.args, view='shows', program=label, format='html', group='')|urlencode }}">{{ label }}</a>{% else %}{{ label }}{% endif %}</th>
-<td>{{ row.average }}</td><td>{{ row.peak }}</td><td>{{ row.samples }}</td></tr>{% endfor %}</tbody></table></div></details>{% endif %}{% endfor %}
+<td>{{ row.peak }}</td><td>{{ row.average }}</td><td>{{ row.samples }}</td></tr>{% endfor %}</tbody></table></div></details>{% endif %}{% endfor %}
+<p class="la-note"><strong>Peak connections</strong> is the highest simultaneous connection count in a usable Icecast sample. <strong>Mean concurrent</strong> adds the simultaneous connection counts from usable samples and divides by the number of those samples. For example, samples of 2, 5, and 2 give a peak of 5 and a mean of 3. Zero-count samples contribute to the mean. Missing samples and samples that cannot support the selected filters are skipped.</p>
 <p class="la-note">Counts measure sampled stream connections. One person can reconnect, and visits between polls can be missed. Country and state/province are approximate. Unknown means the location was unavailable.</p>
 {% endif %}</main></body></html>

@@ -290,6 +290,15 @@ def create_app(config_class=Config):
     app.register_blueprint(news_bp)
     app.register_blueprint(station_log_bp)
     register_station_log_cli(app)
+    from app.auth_utils import can_access_analytics
+    from app.db_utils import ensure_show_metadata_schema
+    app.jinja_env.globals["can_access_analytics"] = can_access_analytics
+
+    @app.cli.command("upgrade-show-schema")
+    def upgrade_show_schema():
+        """Add recording aliases and suspension history to existing databases."""
+        ensure_show_metadata_schema()
+
     app.oauth_client = oauth
 
     @app.errorhandler(403)

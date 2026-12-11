@@ -16,9 +16,9 @@ PERMISSION_GROUPS = [
     (
         "Shows & Schedule",
         [
-            {"key": "schedule:view", "label": "View schedule", "description": "View show schedule and grid."},
+            {"key": "schedule:view", "label": "View schedule", "description": "View show schedule."},
             {"key": "schedule:edit", "label": "Edit schedule", "description": "Create or edit shows and runs."},
-            {"key": "schedule:publish", "label": "Publish schedule", "description": "Publish changes to the live schedule grid/iCal."},
+            {"key": "schedule:publish", "label": "Publish schedule", "description": "Publish changes to the live schedule and calendar feed."},
             {"key": "schedule:marathon", "label": "Manage marathons", "description": "Create/cancel marathon recorders."},
         ],
     ),
@@ -26,7 +26,7 @@ PERMISSION_GROUPS = [
         "Music Library",
         [
             {"key": "music:view", "label": "View music library", "description": "Search and view music records."},
-            {"key": "music:edit", "label": "Edit metadata", "description": "Edit tags, cues, and artwork."},
+            {"key": "music:edit", "label": "Edit metadata", "description": "Edit tags and artwork."},
             {"key": "music:analyze", "label": "Run analysis", "description": "Trigger waveform/QA jobs."},
         ],
     ),
@@ -143,6 +143,10 @@ def _has_permission(required):
     return bool(perms.intersection(set(required)))
 
 
+def can_access_analytics():
+    return bool(session.get("authenticated") and (_has_role(ALLOWED_ADMIN_ROLES) or _has_permission({"admin"})))
+
+
 def admin_required(f):
     """Decorator to require elevated authentication."""
 
@@ -150,7 +154,7 @@ def admin_required(f):
     def decorated_function(*args, **kwargs):
         if not session.get("authenticated"):
             abort(403, description="Requires login")
-        if not (_has_role(ALLOWED_ADMIN_ROLES) or _has_permission({"admin"})):
+        if not can_access_analytics():
             required_roles = ", ".join(sorted(ALLOWED_ADMIN_ROLES))
             abort(403, description=f"Access required: role in [{required_roles}] or permission: admin")
         return f(*args, **kwargs)

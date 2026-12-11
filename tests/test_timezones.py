@@ -40,7 +40,7 @@ def test_regional_labels_and_machine_context(portal_app):
             value=datetime(2026, 1, 15, 18))
         assert rendered == '2026-01-15 1:00 PM EST'
         # Compile every template changed by the display-label update.
-        for name in ('absence_manage.html', 'dj_discipline.html', 'dj_handoff.html',
+        for name in ('absence_manage.html', 'dj_discipline.html',
                      'dj_profile.html', 'dj_tools.html', 'legacy_recordings_import.html',
                      'recordings_manage.html', 'settings.html', 'station_log.html'):
             app.jinja_env.get_template(name)

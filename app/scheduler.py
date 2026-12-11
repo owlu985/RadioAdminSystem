@@ -233,17 +233,20 @@ def _active_recording_key(show_name, output_file):
     return f"{show_name or ''}|{output_file}"
 
 
-def stop_active_show_recording(*, show_name=None, output_file=None, reason="cancelled"):
+def stop_active_show_recording(*, show_name=None, show_id=None, output_file=None, reason="cancelled"):
     key = _active_recording_key(show_name, output_file)
-    state = ACTIVE_RECORDINGS.get(key)
+    state = ACTIVE_RECORDINGS.get(key) if show_id is None else None
     if not state:
         for candidate_key, candidate in list(ACTIVE_RECORDINGS.items()):
-            if show_name and candidate.get("show_name") == show_name:
+            if ((show_id is not None and candidate.get("show_id") == show_id)
+                    or (show_id is None and show_name and candidate.get("show_name") == show_name)):
                 state = candidate
                 key = candidate_key
                 break
     if not state:
         return False
+    state["stop_requested"] = True
+    state["stop_reason"] = reason
     proc = state.get("process")
     if proc and proc.poll() is None:
         try:
@@ -254,9 +257,6 @@ def stop_active_show_recording(*, show_name=None, output_file=None, reason="canc
                 proc.kill()
             except Exception:
                 pass
-    state["stop_requested"] = True
-    state["stop_reason"] = reason
-    ACTIVE_RECORDINGS[key] = state
     return True
 
 def _apply_recording_tags(path, show_name, hosts, recorded_at, note=None):
@@ -392,8 +392,14 @@ def _record_stream(stream_url, duration, output_file, config_file_path, marathon
         show = Show.query.get(show_id)
         occurrence_date = show_occurrence_date or _schedule_now().date()
         window = scheduled_window_for_date(show, occurrence_date) if show else None
-        if show and window and is_show_preempted_by_absence(show, window[0], window[1]):
+        if not show or show.is_suspended or not window:
+            if ctx:
+                ctx.pop()
+            return
+        if is_show_preempted_by_absence(show, window[0], window[1]):
             logger.info("Skipping recording for approved uncovered absence %s at %s.", show_name or show.id, window[0])
+            if ctx:
+                ctx.pop()
             return
 
     recorded_at = _schedule_now()
@@ -590,7 +596,7 @@ def schedule_recording(show):
             logger.info(f"Deletion scheduled for temporary show {show.id} after last airing.")
 
         # Expired rows need cleanup, not recorder jobs or new output folders.
-        if schedule_end <= _schedule_now():
+        if show.is_suspended or schedule_end <= _schedule_now():
             return
         recording_args = _show_recording_args(show, duration)
         scheduler.add_job(
@@ -648,6 +654,8 @@ def _show_recording_args(show, duration, occurrence_date=None):
 def schedule_active_show_catchup(show, reference_time=None):
     """Start the unrecorded remainder of a show after service startup/recovery."""
     reference_time = reference_time or _schedule_now()
+    if show.is_suspended:
+        return False
     windows = []
     for show_date in (reference_time.date(), reference_time.date() - timedelta(days=1)):
         window = scheduled_window_for_date(show, show_date)
@@ -1095,7 +1103,7 @@ def run_settings_backup_job():
             logger.warning("Settings backup failed: %s", exc)
 
 
-def run_radiodj_now_playing_job():
+def run_radiodj_now_playing_job(*, clear_show_metadata=False):
     if flask_app is None:
         return
     from app.routes.api import _get_cached_radiodj_nowplaying, _push_icecast_metadata
@@ -1114,7 +1122,7 @@ def run_radiodj_now_playing_job():
                     "song": f"{show_name} with {host_label}",
                 })
             track = _get_cached_radiodj_nowplaying(push_icecast=not show, write_log=True)
-            if not show and not track and recordings_paused():
+            if not show and not track and (clear_show_metadata or recordings_paused()):
                 from app.routes.api import _apply_nowplaying_side_effects
                 _apply_nowplaying_side_effects({"title": "Automation"}, push_icecast=True, write_log=False)
         except Exception as exc:  # noqa: BLE001
@@ -1185,10 +1193,11 @@ def run_studio_monitor_job():
     if flask_app is None:
         return
     with flask_app.app_context():
-        from app.services.studio_monitor import run_studio_checks
+        from app.services.studio_monitor import run_studio_checks, studio_in_standby
         from app.services.weather_alerts import refresh_weather_alerts
         run_studio_checks()
-        refresh_weather_alerts()
+        if not studio_in_standby():
+            refresh_weather_alerts()
         from app.services.studio_monitor import monitor_snapshot
         monitor_snapshot()
 
@@ -1207,6 +1216,7 @@ def run_station_log_job():
         return
     with flask_app.app_context():
         from app.services.station_log import drain_events, archive_due_days, station_zone, emit_event, register_scheduled_airings
+        from app.services.station_log_isrc import enrich_recent_submissions
         from app.services.radiodj_history import import_history, HistoryImportError, enabled, source_name
         from app.models import StationLogImport
         from app.services.runtime_state import locked_state
@@ -1224,6 +1234,7 @@ def run_station_log_job():
                         import_history(day=yesterday)
                 except HistoryImportError:
                     pass  # importer records a sanitized failure and retains its checkpoint
+            enrich_recent_submissions()
             drain_events()
             with locked_state("station-log-maintenance") as state:
                 now = time.time()

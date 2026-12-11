@@ -173,7 +173,7 @@ def listener_report(period, anchor, zone, selected="", *, last=None, filters=Non
 
 
 def comparison_rows(current, baseline):
-    metrics = {"average": "Mean concurrent connections", "peak": "Peak connections",
+    metrics = {"peak": "Peak connections", "average": "Mean concurrent connections",
                "first_seen": "First-seen connections", "mean_age": "Mean connected age (min)",
                "samples": "Samples"}
     rows = []

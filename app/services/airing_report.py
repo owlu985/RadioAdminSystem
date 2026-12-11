@@ -5,7 +5,7 @@ import csv
 import os
 
 from app.models import DJ, DJAbsence, LogSheet, Show, ShowRun
-from app.services.airing_audit import evidence_identity, key, metadata_hosts, recording_family
+from app.services.airing_audit import broadcast_status, evidence_identity, key, metadata_hosts, recording_family
 from app.services.airing_dates import log_airing_date, airing_date_for_start
 from app.services.log_export import read_log_csv, read_recording_metadata
 from app.services.missed_airings import load_missed_statuses, load_probe_clearances
@@ -25,6 +25,12 @@ def build_report(root, recordings, week, *, now=None, period=None, active_period
     missed, families = set(), defaultdict(list)
     skipped, repaired_logs = 0, 0
     diagnostics = defaultdict(list)
+
+    def suspended_slot(identity):
+        windows = [scheduled_window_for_date(show, identity[1], include_suspended=True)
+                   for show in by_name[identity[0]]]
+        return any(windows) and not any(scheduled_window_for_date(show, identity[1])
+                                        for show in by_name[identity[0]])
 
     def normalize(identity, clocks=()):
         return (identity[0], log_airing_date(by_name[identity[0]], identity[1], clocks)) if identity else None
@@ -128,7 +134,8 @@ def build_report(root, recordings, week, *, now=None, period=None, active_period
             row["hosts"] = {name for name in row["hosts"] if key(name) != key(absence.dj_name)}
             if absence.replacement_name:
                 row["hosts"].add(absence.replacement_name)
-        if identity not in missed and not (excused and not row["hosts"]):
+        if broadcast_status(evidence=True, missed=identity in missed,
+                            excused=suspended_slot(identity) or bool(excused and not row["hosts"])) == "aired":
             aired[identity] = row
 
     period_dates = defaultdict(set)
@@ -188,6 +195,8 @@ def build_report(root, recordings, week, *, now=None, period=None, active_period
         subs = [a.replacement_name for a in confirmed if a.replacement_name]
         if not in_period(identity[1]):
             status, code = "Outside period", "—"
+        elif suspended_slot(identity):
+            status, code = "Suspended", "X"
         elif window and window[1] > now:
             status, code = "Upcoming", "U"
         elif confirmed:
@@ -212,7 +221,7 @@ def build_report(root, recordings, week, *, now=None, period=None, active_period
         return {"status": status, "code": code, "sources": ", ".join(sorted(row["sources"])) if row else "",
                 "probe_run_id": probe_runs.get(identity) if identity in missed and statuses.get(identity) is not True else None,
                 "details": details, "token": row.get("token") if row else None,
-                "color": "success" if identity in aired else "warning" if notices else "danger" if code in {"M", "?"} else "secondary" if code == "U" else ""}
+                "color": "success" if identity in aired else "warning" if notices else "danger" if code in {"M", "?"} else "secondary" if code in {"U", "X"} else ""}
 
     calendar, known = [], set()
     for show in selected:
