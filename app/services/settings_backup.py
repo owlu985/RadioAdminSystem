@@ -67,6 +67,7 @@ def backup_data_snapshot() -> Optional[str]:
                     "id": dj.id,
                     "first_name": dj.first_name,
                     "last_name": dj.last_name,
+                    "aliases": dj.aliases,
                     "bio": dj.bio,
                     "photo_url": dj.photo_url,
                     "is_public": dj.is_public,
@@ -77,6 +78,8 @@ def backup_data_snapshot() -> Optional[str]:
                 {
                     "id": show.id,
                     "show_name": show.show_name,
+                    "aliases": show.aliases,
+                    "suspensions": show.suspensions or [],
                     "host_first_name": show.host_first_name,
                     "host_last_name": show.host_last_name,
                     "genre": show.genre,

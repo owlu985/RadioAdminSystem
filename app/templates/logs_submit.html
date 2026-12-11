@@ -5,28 +5,30 @@
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>Submit Station Log</title>
     <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/css/bootstrap.min.css" rel="stylesheet">
+    <style>
+        .log-row { border-bottom: var(--bs-border-width) solid var(--bs-border-color); padding: 0.5rem 0 1rem; }
+        .log-actions { position: sticky; bottom: 0; z-index: 2; background: var(--bs-body-bg); padding: 0.75rem 0 max(0.75rem, env(safe-area-inset-bottom)); }
+        .log-actions .btn { min-height: 44px; }
+        .log-row .input-group > span { flex: 1; min-width: 0; }
+        .log-row .input-group > span > input { min-width: 0 !important; }
+        @media (max-width: 767.98px) {
+            .log-row { border: var(--bs-border-width) solid var(--bs-border-color); border-radius: var(--bs-border-radius); padding: 0.75rem; }
+            #logForm .form-control, #logForm .form-select { font-size: 1rem; min-height: 44px; min-width: 0; }
+            #logForm .btn { min-height: 44px; }
+        }
+    </style>
 </head>
 <body>
 {% include '_nav.html' %}
-<div class="container mt-4">
-    {% with messages = get_flashed_messages(with_categories=true) %}
-    {% if messages %}
-        <div class="mt-2">
-            {% for category, message in messages %}
-                <div class="alert alert-{{ category }}">{{ message }}</div>
-            {% endfor %}
-        </div>
-    {% endif %}
-    {% endwith %}
-
+<main class="container mt-3 pb-3">
     <h2 class="mb-3">Station Log Submission</h2>
     <div class="help-tip mb-3">
         Fill out one row per log entry. Use the “Now” button to auto-fill the time and leave a note if you miss an entry.
     </div>
     <form method="post" id="logForm">
-        <div class="row mb-3">
-            <div class="col-md-3">
-                <label class="form-label">DJ</label>
+        <div class="row g-3 mb-3">
+            <div class="col-sm-6 col-lg-3">
+                <label class="form-label" for="dj_id">DJ</label>
                 <select class="form-select" name="dj_id" id="dj_id" required>
                     <option value="">-- Select DJ --</option>
                     {% for dj in djs %}
@@ -36,18 +38,18 @@
                 <input type="hidden" name="dj_first_name" id="dj_first_name">
                 <input type="hidden" name="dj_last_name" id="dj_last_name">
             </div>
-            <div class="col-md-3">
-                <label class="form-label">Show</label>
+            <div class="col-sm-6 col-lg-3">
+                <label class="form-label" for="show_id">Show</label>
                 <select class="form-select" name="show_id" id="show_id" required></select>
                 <input type="hidden" name="show_name" id="show_name">
             </div>
-            <div class="col-md-3">
-                <label class="form-label">Airing start date</label>
+            <div class="col-sm-6 col-lg-3">
+                <label class="form-label" for="show_date">Airing start date</label>
                 <input type="date" class="form-control" name="show_date" id="show_date" value="{{ now.date() }}" required>
                 <div class="form-text">For late-night shows, use the date the show started, even when submitting after midnight. Select an airing below when available.</div>
             </div>
-            <div class="col-md-3">
-                <label class="form-label">Airing (optional)</label>
+            <div class="col-sm-6 col-lg-3">
+                <label class="form-label" for="show_run_display">Airing (optional)</label>
                 <div class="input-group">
                     <input type="text" class="form-control" id="show_run_display" placeholder="Link an airing" readonly>
                     <button class="btn btn-outline-secondary" type="button" data-bs-toggle="modal" data-bs-target="#showRunModal">
@@ -86,14 +88,13 @@
 
         <div id="rows"></div>
 
-        <div class="d-flex gap-2">
-            <button type="button" class="btn btn-secondary btn-sm" id="addRow">Add Row</button>
-            <button type="button" class="btn btn-outline-secondary btn-sm" id="clearRows">Clear</button>
+        <div class="log-actions d-flex flex-wrap gap-2 justify-content-between">
+            <button type="button" class="btn btn-secondary" id="addRow">Add entry</button>
+            <button type="button" class="btn btn-outline-secondary" id="clearRows">Clear entries</button>
+            <button type="submit" class="btn btn-primary">Submit log</button>
         </div>
-
-        <button type="submit" class="btn btn-primary mt-3">Submit Log</button>
     </form>
-</div>
+</main>
 
 <div class="modal fade" id="showRunModal" tabindex="-1" aria-labelledby="showRunModalLabel" aria-hidden="true">
     <div class="modal-dialog modal-lg modal-dialog-centered">
@@ -119,36 +120,39 @@
 <template id="rowTemplate">
     <div class="row g-2 align-items-end mb-2 log-row" data-idx="">
         <input type="hidden" name="row_index" value="">
-        <div class="col-md-2">
-            <label class="form-label">Time</label>
-            <div class="input-group">
-                <input type="time" class="form-control" name="time_" required>
+        <div class="col-7 col-md-2">
+            <label class="form-label" data-for="time_">Time</label>
+            <div class="input-group flex-nowrap">
+                <input type="time" class="form-control" name="time_">
                 <button class="btn btn-outline-secondary btn-now" type="button">Now</button>
             </div>
         </div>
-        <div class="col-md-2">
-            <label class="form-label">Type</label>
+        <div class="col-5 col-md-2">
+            <label class="form-label" data-for="type_">Type</label>
             <select class="form-select" name="type_" required>
                 <option value="music">Music</option>
                 <option value="psa">PSA</option>
                 <option value="live_read">Live Read</option>
+                <option value="imaging">Imaging</option>
+                <option value="news">News</option>
+                <option value="commercial">Commercial</option>
                 <option value="event">Event</option>
             </select>
         </div>
         <div class="col-md-3">
-            <label class="form-label">Title / Description</label>
-            <input type="text" class="form-control" name="title_" required>
+            <label class="form-label" data-for="title_">Title / description</label>
+            <input type="text" class="form-control" name="title_" enterkeyhint="next">
         </div>
-        <div class="col-md-2">
-            <label class="form-label">Artist (music only)</label>
-            <input list="artistSuggestions" class="form-control artist-input" name="artist_">
+        <div class="col-md-2 music-field">
+            <label class="form-label" data-for="artist_">Artist</label>
+            <input list="artistSuggestions" class="form-control artist-input" name="artist_" enterkeyhint="next">
         </div>
-        <div class="col-md-2">
-            <label class="form-label">ISRC (optional)</label>
-            <input type="text" class="form-control" name="isrc_" maxlength="255">
+        <div class="col-8 col-md-2 music-field">
+            <label class="form-label" data-for="isrc_">ISRC (optional)</label>
+            <input type="text" class="form-control" name="isrc_" maxlength="255" autocapitalize="characters" spellcheck="false">
         </div>
-        <div class="col-md-1 text-end">
-            <button type="button" class="btn btn-outline-danger btn-remove">X</button>
+        <div class="col-auto ms-auto text-end">
+            <button type="button" class="btn btn-outline-danger btn-remove" aria-label="Remove entry">Remove</button>
         </div>
     </div>
 </template>
@@ -156,6 +160,7 @@
 
 <script>
     const STORAGE_KEY = 'wlmc_log_rows_v1';
+    const DETAILS_KEY = 'wlmc_log_details_v1';
     let counter = 0;
     const rowsContainer = document.getElementById('rows');
     const template = document.getElementById('rowTemplate').content;
@@ -175,6 +180,7 @@
     const clearShowRun = document.getElementById('clearShowRun');
     const automaticPsaAudio = document.getElementById('automaticPsaAudio');
     const psaPlayerStatus = document.getElementById('psaPlayerStatus');
+    const form = document.getElementById('logForm');
     let automaticQueue = [];
     let automaticCurrent = null;
 
@@ -189,7 +195,7 @@
         }
     }
 
-    function buildShowOptions(selectedDjId) {
+    function buildShowOptions(selectedDjId, selectedShowId = '') {
         const hostGroup = document.createElement('optgroup');
         hostGroup.label = 'Shows I Host';
         const otherGroup = document.createElement('optgroup');
@@ -209,15 +215,12 @@
             }
         });
 
-        showSelect.innerHTML = '';
+        showSelect.replaceChildren(new Option('Select show', ''));
         if (hostGroup.children.length) showSelect.appendChild(hostGroup);
         if (otherGroup.children.length) showSelect.appendChild(otherGroup);
-
-        const firstOption = showSelect.querySelector('option');
-        if (firstOption) {
-            firstOption.selected = true;
-            showName.value = firstOption.dataset.name || '';
-        }
+        showSelect.value = selectedShowId || (hostGroup.children.length === 1 ? hostGroup.firstChild.value : '');
+        if (!showSelect.value) showSelect.selectedIndex = 0;
+        showName.value = showSelect.selectedOptions[0]?.dataset.name || '';
     }
 
     function formatShowRun(run) {
@@ -255,8 +258,9 @@
         if (matchingDj) {
             djSelect.value = matchingDj.id;
             populateDJFields(matchingDj.id);
+            buildShowOptions(matchingDj.id, showSelect.value);
         }
-        const matchingShow = shows.find(show => show.name === run.show_name);
+        const matchingShow = shows.find(show => show.id === run.show_id || show.name === run.show_name);
         if (matchingShow) {
             showSelect.value = matchingShow.id;
             showName.value = matchingShow.name;
@@ -265,7 +269,7 @@
 
     function loadSuggestions() {
         const data = JSON.parse(localStorage.getItem('wlmc_artists') || '[]');
-        artistSuggestions.innerHTML = data.map(a => `<option value="${a}"></option>`).join('');
+        artistSuggestions.replaceChildren(...data.map(artist => new Option(artist)));
     }
 
     function saveSuggestions(newArtist) {
@@ -281,15 +285,20 @@
     djSelect.addEventListener('change', (e) => {
         populateDJFields(e.target.value);
         buildShowOptions(e.target.value);
+        applyShowRun(null);
+        persistDetails();
     });
 
     showSelect.addEventListener('change', (e) => {
         const opt = e.target.selectedOptions[0];
         showName.value = opt ? opt.dataset.name || '' : '';
+        applyShowRun(null);
+        persistDetails();
     });
 
     document.getElementById('applyShowRun').addEventListener('click', () => {
         applyShowRun(showRunSelect.value);
+        persistDetails();
         const modal = bootstrap.Modal.getInstance(document.getElementById('showRunModal'));
         if (modal) modal.hide();
     });
@@ -298,7 +307,19 @@
         showRunDisplay.value = '';
         showRunInput.value = '';
         showRunSelect.value = '';
+        persistDetails();
     });
+
+    showDateInput.addEventListener('change', () => {
+        applyShowRun(null);
+        persistDetails();
+    });
+
+    function persistDetails() {
+        localStorage.setItem(DETAILS_KEY, JSON.stringify({
+            dj: djSelect.value, show: showSelect.value, day: showDateInput.value, run: showRunInput.value,
+        }));
+    }
 
     function addRow(data) {
         const clone = document.importNode(template, true);
@@ -309,8 +330,10 @@
         row.querySelectorAll('[name]').forEach(el => {
             if (el.name.endsWith('_')) {
                 el.name = el.name + idx;
+                el.id = el.name;
             }
         });
+        row.querySelectorAll('[data-for]').forEach(label => { label.htmlFor = label.dataset.for + idx; });
         rowsContainer.appendChild(clone);
         if (data) {
             row.querySelector(`[name="time_${idx}"]`).value = data.time || '';
@@ -318,8 +341,9 @@
             row.querySelector(`[name="title_${idx}"]`).value = data.title || '';
             row.querySelector(`[name="artist_${idx}"]`).value = data.artist || '';
             row.querySelector(`[name="isrc_${idx}"]`).value = data.isrc || '';
-            handleTypeDisable(row.querySelector(`[name="type_${idx}"]`));
         }
+        handleTypeDisable(row.querySelector(`[name="type_${idx}"]`));
+        return row;
     }
 
     function playedStorageKey() {
@@ -352,7 +376,7 @@
         automaticCurrent.logged = true;
         addRow({
             time: logTimeFormatter.format(new Date()),
-            type: automaticCurrent.kind === 'imaging' ? 'event' : 'psa',
+            type: automaticCurrent.kind === 'imaging' ? 'imaging' : 'psa',
             title: automaticCurrent.title || automaticCurrent.name,
             artist: '',
         });
@@ -406,12 +430,15 @@
         psaPlayerStatus.textContent = 'Automatic PSA playback stopped.';
     });
 
-    document.getElementById('addRow').addEventListener('click', () => addRow());
+    document.getElementById('addRow').addEventListener('click', () => {
+        const row = addRow();
+        row.querySelector('[name^="title_"]').focus();
+    });
     document.getElementById('clearRows').addEventListener('click', () => {
         rowsContainer.innerHTML = '';
         counter = 0;
         persistRows();
-        addRow(); addRow(); addRow();
+        addRow();
     });
 
     const logTimezone = {{ app_timezone|tojson }};
@@ -431,18 +458,17 @@
         if (e.target.classList.contains('btn-now')) {
             const input = e.target.closest('.input-group').querySelector('input[data-time-source], input[type="time"]');
             input.value = logTimeFormatter.format(new Date());
+            input.dispatchEvent(new Event('input', {bubbles: true}));
         }
     });
 
     function handleTypeDisable(selectEl) {
         const row = selectEl.closest('.log-row');
-        const artistInput = row.querySelector('.artist-input');
-        if (selectEl.value !== 'music') {
-            artistInput.value = '';
-            artistInput.disabled = true;
-        } else {
-            artistInput.disabled = false;
-        }
+        const music = selectEl.value === 'music';
+        row.querySelectorAll('.music-field').forEach(field => {
+            field.hidden = !music;
+            field.querySelector('input').disabled = !music;
+        });
     }
 
     rowsContainer.addEventListener('change', function (e) {
@@ -460,13 +486,18 @@
     function persistRows() {
         const rows = Array.from(rowsContainer.querySelectorAll('.log-row')).map(row => {
             const idx = row.dataset.idx;
-            return {
+            const values = {
                 time: row.querySelector(`[name="time_${idx}"]`).value,
                 type: row.querySelector(`[name="type_${idx}"]`).value,
                 title: row.querySelector(`[name="title_${idx}"]`).value,
                 artist: row.querySelector(`[name="artist_${idx}"]`).value,
                 isrc: row.querySelector(`[name="isrc_${idx}"]`).value,
             };
+            const used = Boolean(values.time || values.title.trim() || (values.type === 'music' && values.artist.trim()));
+            const clock = row.querySelector(`#time_${idx}-display`);
+            if (clock) clock.required = used;
+            row.querySelector(`[name="title_${idx}"]`).required = used;
+            return values;
         });
         localStorage.setItem(STORAGE_KEY, JSON.stringify(rows));
     }
@@ -478,30 +509,29 @@
         if (saved.length) {
             saved.forEach(r => addRow(r));
         } else {
-            addRow(); addRow(); addRow();
+            addRow();
         }
     }
 
-    document.getElementById('logForm').addEventListener('submit', () => {
+    form.addEventListener('submit', () => {
+        persistDetails();
+        persistRows();
+    });
+
+    if ({{ submitted|tojson }}) {
         localStorage.removeItem(STORAGE_KEY);
-    });
-
-    document.addEventListener('keydown', function (e) {
-        if (e.key === 'Enter' && e.target.form?.matches('form')) {
-            e.preventDefault();
-            const focusable = Array.from(document.querySelectorAll('input, select, button')).filter(el => !el.disabled && el.offsetParent !== null);
-            const idx = focusable.indexOf(document.activeElement);
-            if (idx >= 0 && idx < focusable.length - 1) {
-                focusable[idx + 1].focus();
-            }
-        }
-    });
-
-    buildShowOptions(djSelect.value || null);
+        localStorage.removeItem(DETAILS_KEY);
+    }
+    const draft = JSON.parse(localStorage.getItem(DETAILS_KEY) || '{}');
+    if (draft.dj) djSelect.value = draft.dj;
+    if (draft.day) showDateInput.value = draft.day;
+    buildShowOptions(djSelect.value, draft.show);
     populateDJFields(djSelect.value || null);
     loadSuggestions();
     restoreRows();
+    persistRows();
     populateShowRuns();
+    if (draft.run) applyShowRun(draft.run);
 </script>
 {% include '_footer.html' %}
 </body>

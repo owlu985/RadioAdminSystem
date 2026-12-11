@@ -92,7 +92,7 @@ def test_recorder_watchdog_terminates_ffmpeg_that_stops_writing(tmp_path):
 
 
 def _show(show_id=7):
-    return SimpleNamespace(
+    return scheduler_module.Show(
         id=show_id,
         start_date=date(2026, 1, 1),
         end_date=date(2026, 12, 31),
@@ -105,6 +105,19 @@ def _show(show_id=7):
         djs=[],
         is_temporary=False,
     )
+
+
+def test_suspension_skips_recording_and_preserves_schedule_history():
+    show = _show()
+    monday = datetime(2026, 9, 7, 9)
+    show.set_suspended(True, monday)
+    assert show.is_suspended
+    assert not scheduler_module.schedule_active_show_catchup(show, monday.replace(hour=10))
+    assert scheduler_module.scheduled_window_for_date(show, monday.date()) is None
+    show.set_suspended(False, monday + timedelta(days=1))
+    assert not show.is_suspended
+    assert scheduler_module.scheduled_window_for_date(show, monday.date()) is None
+    assert scheduler_module.scheduled_window_for_date(show, monday.date() + timedelta(days=7))
 
 
 def test_active_show_is_recorded_from_recovery_until_its_scheduled_end(monkeypatch, tmp_path):
@@ -288,7 +301,7 @@ def cleanup_app(monkeypatch):
 
 
 def _temporary_show(**changes):
-    values = vars(_show()).copy()
+    values = {name: value for name, value in vars(_show()).items() if not name.startswith("_")}
     values.update(is_temporary=True, end_date=date(2026, 10, 4),
                   start_time=time(17), end_time=time(18), days_of_week="sun")
     values.update(changes)

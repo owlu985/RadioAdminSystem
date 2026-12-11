@@ -51,15 +51,15 @@
     <span>Page {{ page }} of {{ pages }}</span>
     {% if page < pages %}<a href="{{ url_for('station_log.index', day=day, page=page+1, q=request.args.get('q', ''), kind=request.args.get('kind', ''), raw=request.args.get('raw', '0')) }}">Next</a>{% endif %}
   </nav>
-  <h2 class="h4">Show windows</h2><p class="text-muted">Confirm actual airtime here. Scheduled/recorded shows and submitted playlists alone do not confirm a broadcast. A missed show retains RadioDJ entries. An aired show with no playlist is marked as missing its log.</p>
-  {% for airing in airings %}<details class="border rounded p-3 mb-2"><summary>{{ airing.show_name }} · {{ airing.dj }} · {{ airing.status }} · {{ airing.starts_at|datetime_local }} – {{ airing.ends_at|datetime_local }}</summary>
+  <h2 class="h4">Show windows</h2><p class="text-muted">The Airing Audit supplies the status. Review a window here to correct airtime or record a decision. Missed or unconfirmed windows keep the submitted rows and RadioDJ playback visible.</p>
+  {% for airing in airings %}<details class="border rounded p-3 mb-2"><summary>{{ airing.show_name }} · {{ airing.dj }} · {{ airing.audit_status }} · {{ airing.starts_at|datetime_local }} – {{ airing.ends_at|datetime_local }}</summary>
     {% if can('logs:edit') %}<form method="post" action="{{ url_for('station_log.review_airing') }}" class="row g-2 mt-2">
       <input type="hidden" name="csrf_token" value="{{ csrf_token }}"><input type="hidden" name="day" value="{{ day }}"><input type="hidden" name="airing_id" value="{{ airing.id }}">
       <div class="col-md-3"><label class="form-label">Show</label><input name="show_name" class="form-control" value="{{ airing.show_name }}" required></div>
       <div class="col-md-2"><label class="form-label">DJ</label><input name="dj" class="form-control" value="{{ airing.dj }}"></div>
       <div class="col-md-3"><label class="form-label">Actual start (ISO with offset)</label><input name="starts_at" class="form-control" value="{{ airing.local_start }}" required></div>
       <div class="col-md-3"><label class="form-label">Actual end (ISO with offset)</label><input name="ends_at" class="form-control" value="{{ airing.local_end }}" required></div>
-      <div class="col-md-3"><label class="form-label">Broadcast status</label><select name="status" class="form-select">{% for status in ['unknown', 'aired', 'missed'] %}<option {% if status == airing.status %}selected{% endif %}>{{ status }}</option>{% endfor %}</select></div>
+      <div class="col-md-3"><label class="form-label">Broadcast status</label><select name="status" class="form-select">{% for status in ['unknown', 'aired', 'missed'] %}<option {% if status == airing.audit_status %}selected{% endif %}>{{ status }}</option>{% endfor %}</select></div>
       <div class="col-md-7"><label class="form-label">Confirmation / correction reason</label><input name="reason" class="form-control" required></div><div class="col-md-2 align-self-end"><button class="btn btn-primary">Save review</button></div>
     </form>{% endif %}
   </details>{% else %}<p>No show windows recorded for this day.</p>{% endfor %}

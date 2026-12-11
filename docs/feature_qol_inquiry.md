@@ -7,7 +7,7 @@
 - **Detection & Monitoring**: Stream probes with silence/automation/live classification, Icecast listener analytics with ignored IPs, alerts pipeline (simulated until enabled), job self-heal tracking, and dashboard status cards.
 - **Logging & Compliance**: Public DJ log submission with autosave and HTML/CSV/DOCX exports, PSA compliance endpoint, log manager/viewer, and ShowRun fallback creation.
 - **News & Content**: Flexible news types with upload/rotation scheduling, an API docs page, and a plugin registry/loader for modular extensions.
-- **Music Library**: NAS search with metadata editing/cue editor, M4A/MP4 tag handling, cover-art harvesting, MusicBrainz enrichment, waveform/loudness analysis, saved searches, and duplicate/quality queues.
+- **Music Library**: NAS search with metadata editing, M4A/MP4 tag handling, cover-art harvesting, MusicBrainz enrichment, waveform/loudness analysis, saved searches, and duplicate/quality queues.
 - **DJ Experience**: DJ status page (clock, weather, station status), absence workflow with approvals, DJ profiles (shows, absences, logs, discipline), disciplinary tracking, public schedule grid + iCal, and now/next APIs.
 - **Backups & Settings**: Settings export/import, JSON backups for DJs/shows/discipline, configurable bind host/port, alert/webhook/email settings, Tempest weather config, and station background/branding assets.
 
@@ -47,7 +47,6 @@
 - **DJ Experience & Absences**
   - Push absence approvals/changes to the DJ status screen and schedule grid (badges for substitutes).
   - Add optional SMS/Email/Discord notifications to DJs when an absence is approved/denied or coverage is requested.
-  - Let DJs attach handoff notes that display during the 15 minutes before/after their show window.
 
 - **Backups & Ops**
   - Expose backup integrity checks and last-success timestamps on Settings.

@@ -6,6 +6,7 @@ from flask import Flask, jsonify
 import pytest
 
 from app.routes import api
+from app import scheduler
 from app.services import studio_monitor, weather_alerts
 
 
@@ -17,8 +18,10 @@ def app(monkeypatch, tmp_path):
         'alerts': [], 'radiodj': {'autodj': True, 'handshake_ok': True, 'playing': True, 'checked_at': time.time()}})
     monkeypatch.setattr(weather_alerts, 'weather_alert_snapshot', lambda: {'available': True, 'alerts': []})
     monkeypatch.setattr(api, '_RADIODJ_NOWPLAYING_CACHE', {})
+    monkeypatch.setattr(scheduler, '_active_marathon', lambda: None)
     with app.app_context():
-        yield app
+        with app.test_request_context('/api/studio/status'):
+            yield app
 
 
 def setup_automation(monkeypatch, item):
@@ -42,8 +45,7 @@ def test_non_music_does_not_show_previous_song_as_current(app, monkeypatch):
     setup_automation(monkeypatch, {'title': 'Station ID', 'is_music': False})
     monkeypatch.setattr(api, 'recent_tracks', lambda **kw: jsonify(tracks=[{'title': 'Last Song', 'artist': 'Artist', 'play_id': 1}]))
     result = api.studio_status().get_json()['now']
-    assert result['track']['title'] == 'Station ID'
-    assert 'cover_url' not in result['track']
+    assert result['track'] is None
     assert len(result['history']) == 1
 
 
@@ -60,6 +62,24 @@ def test_live_show_keeps_priority_and_tomorrow_is_not_next_show_today(app, monke
     monkeypatch.setattr(api, '_get_cached_radiodj_nowplaying', lambda **kwargs: pytest.fail('Live mode must not fetch music'))
     result = api.studio_status().get_json()['now']
     assert result['status'] == 'on_air' and result['next_show'] is None
+
+
+def test_standby_poll_skips_now_playing_and_weather_until_marathon(app, monkeypatch):
+    from types import SimpleNamespace
+    monkeypatch.setattr(studio_monitor, 'overnight_standby_allowed', lambda now: True)
+    monkeypatch.setattr(api, 'get_current_show', lambda now: None)
+    monkeypatch.setattr(api, 'now_playing', lambda: pytest.fail('standby polled now playing'))
+    monkeypatch.setattr(weather_alerts, 'weather_alert_snapshot', lambda: pytest.fail('standby checked NWS'))
+    with app.test_request_context('/api/studio/status?standby=1'):
+        assert api.studio_status().get_json() == {'standby': True}
+    monkeypatch.setattr(scheduler, '_active_marathon', lambda: SimpleNamespace(name='Marathon'))
+    monkeypatch.setattr(api, 'now_playing', lambda: jsonify(status='off_air'))
+    monkeypatch.setattr(api, '_get_cached_radiodj_nowplaying', lambda **kwargs: None)
+    monkeypatch.setattr(weather_alerts, 'weather_alert_snapshot', lambda: {'available': True, 'alerts': []})
+    with app.test_request_context('/api/studio/status?standby=1'):
+        data = api.studio_status().get_json()
+        assert not data['standby']
+        assert data['now']['marathon']['name'] == 'Marathon'
 
 
 def test_tempest_keeps_zero_degree_temperatures_and_conditions(app, monkeypatch):

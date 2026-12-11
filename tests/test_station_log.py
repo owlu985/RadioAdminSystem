@@ -231,7 +231,7 @@ def test_show_substitution_preserves_incidents_and_raw_records(app):
         show_name="Test Show", dj="Alex", starts_at=datetime(2026,10,28,14), ends_at=datetime(2026,10,28,15))
     saved = StationLogAiring.query.one()
     assert saved.status == "unknown"
-    assert "Behind show" in [r["title"] for r in logs.daily_log(date(2026,10,28))]
+    assert "Behind show" not in [r["title"] for r in logs.daily_log(date(2026,10,28))]
     airing(airing=saved)
     titles = [r["title"] for r in logs.daily_log(date(2026,10,28))]
     assert "DJ song" in titles and "Error" in titles and "Before" in titles and "After" in titles
@@ -250,6 +250,50 @@ def test_confirmed_show_without_log_is_explicit_and_absence_restores_radioDJ(app
     logs.drain_events()
     audit = StationLogEvent.query.filter_by(event_type="airing_reviewed").all()
     assert any(e.details["before"] and e.details["before"]["status"] == "aired" for e in audit)
+
+
+def test_audit_missed_keeps_each_submitted_item_and_radio_dj(app):
+    from app.services.missed_airings import write_missed_status
+
+    day = date(2026, 10, 28)
+    db.session.add(StationLogEvent(source="radiodj", source_id="1", title="Automation song",
+                                  occurred_at=datetime(2026, 10, 28, 14, 30), event_type="playback"))
+    logs.save_submission(entries=[
+        dict(time="10:05", title="DJ music", entry_type="music"),
+        dict(time="10:20", title="DJ PSA", entry_type="psa"),
+    ], show_name="Test Show", dj="Alex", starts_at=datetime(2026, 10, 28, 14),
+       ends_at=datetime(2026, 10, 28, 15))
+    write_missed_status(app.config["OUTPUT_FOLDER"], ("test show", day), True)
+    rows = logs.daily_log(day)
+    assert {"DJ music", "DJ PSA", "Automation song"} <= {row["title"] for row in rows}
+    assert all(row["details"]["airing_status"] == "missed" for row in rows if row["source"] == "dj_submission")
+    write_missed_status(app.config["OUTPUT_FOLDER"], ("test show", day), False)
+    assert "Automation song" not in {row["title"] for row in logs.daily_log(day)}
+
+
+def test_isrc_enrichment_prefers_library_and_caches_external_results(app, monkeypatch):
+    from app.services import station_log_isrc as isrc
+
+    monkeypatch.setattr(isrc, "read_existing_music_index", lambda: {"files": {
+        "song": {"title": "Library Song", "artist": "Artist", "isrc": "US-ABC-26-00001"},
+    }})
+    lookups = []
+    monkeypatch.setattr(isrc, "musicbrainz_isrc", lambda title, artist, ua: lookups.append(title) or "USABC2600002")
+    monkeypatch.setattr(isrc.time, "sleep", lambda seconds: None)
+    saved = logs.save_submission(entries=[
+        dict(time="10:05", title="Library Song", artist="Artist", entry_type="music"),
+        dict(time="10:06", title="Other Song", artist="Artist", entry_type="music"),
+        dict(time="10:07", title="Other Song", artist="Artist", entry_type="music"),
+        dict(time="10:08", title="Given Code", artist="Artist", entry_type="music", isrc="USABC2600003"),
+        dict(time="10:09", title="Station ID", entry_type="imaging"),
+    ], show_name="Test Show", dj="Alex", starts_at=datetime(2026, 10, 28, 14),
+       ends_at=datetime(2026, 10, 28, 15))
+    isrc.enrich_recent_submissions()
+    assert lookups == ["Other Song"]
+    assert [row.get("isrc") for row in saved.entries] == [
+        "USABC2600001", "USABC2600002", "USABC2600002", "USABC2600003", None]
+    assert [row.get("isrc_source") for row in saved.entries] == [
+        "WLMC library", "MusicBrainz", "MusicBrainz", "DJ submission", None]
 
 
 def test_late_revision_replaces_view_but_preserves_submissions(app):

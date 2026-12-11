@@ -15,7 +15,7 @@
     </form>
     <p><strong>{{ total }}</strong> airings in <strong>{{ selected_period }}</strong>, through today. A recording or submitted digital log counts once per show and airing date. Missed shows are excluded.</p>
     <p class="text-muted">Totals are actual airings / possible airings so far: only finished scheduled slots count toward the denominator, including recorded absences. A recording family counts once; an empty original can be supported by nonempty recovery parts. Multiple parts without any original still require a log. Substitute DJs receive the attendance credit. Historical schedules reflect the schedule currently saved; — means a schedule is unavailable for a reliable denominator.</p>
-    <p><strong>Codes:</strong> A = aired · E = recorded absence · E/A = absent DJ, co-host aired · S = substitute aired · E/S = substitute arranged, airing unconfirmed · M = Missed with no notice · P = absence awaiting approval · ? = no evidence, attendance unknown · U = upcoming.</p>
+    <p><strong>Codes:</strong> A = aired · E = recorded absence · E/A = absent DJ, co-host aired · S = substitute aired · E/S = substitute arranged, airing unconfirmed · M = Missed with no notice · P = absence awaiting approval · ? = no evidence, attendance unknown · U = upcoming · X = suspended.</p>
     {% if inferred_period %}<p class="text-warning">Period dates are not set. Possible airings use each show's saved date range through today; set period dates below to limit the denominator to this period.</p>{% else %}<p class="text-muted">Period dates: {{ period_dates.start }} to {{ period_dates.end }}.</p>{% endif %}
     {% if can('settings:edit') %}<details class="mb-3"><summary>Set dates for {{ selected_period }}</summary>
         <form method="post" action="{{ url_for('main.audit_period_dates') }}" class="d-flex flex-wrap gap-2 align-items-end mt-2">
@@ -39,7 +39,7 @@
         <a class="btn btn-outline-secondary" href="{{ url_for('main.airing_audit', period=selected_period) }}">This week</a>
     </div>
     <div class="table-responsive mb-4"><table class="table table-bordered align-middle">
-        <caption>Green = aired; amber = recorded/pending absence; red = Missed or missing evidence; gray = upcoming. Expand Proof / reason for evidence and explanations.</caption>
+        <caption>Green = aired; amber = recorded/pending absence; red = Missed or missing evidence; gray = upcoming or suspended. Expand Proof / reason for evidence and explanations.</caption>
         <thead><tr><th scope="col">Show</th><th scope="col">Actual / possible</th>{% for day in days %}<th scope="col">{{ day.strftime('%a %m/%d') }}</th>{% endfor %}</tr></thead>
         <tbody>{% for row in calendar %}<tr><th scope="row">{{ row.name }}</th><td>{{ row.total }}/{{ row.possible if row.possible is not none else '—' }}</td>
             {% for cell in row.cells %}<td class="{{ 'table-' ~ cell.color if cell.color else '' }}">

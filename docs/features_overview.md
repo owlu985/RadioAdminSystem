@@ -46,7 +46,7 @@ This document summarizes the major features available in RAMS, with links to key
 - Remote Studio Link plugin to track low-latency send/return coordination sessions with passcodes/notes.
 
 ## Music Library and Metadata
-- NAS search UI/API with detail and edit pages (mutagen-enabled writes), cover art preview, audio preview stream, and RadioDJ-style visual CUE editor with waveform markers.
+- NAS search UI/API with detail and edit pages (mutagen-enabled writes), cover art preview, audio preview stream, and waveform analysis.
 - Batch/bulk metadata edits; duplicate/quality queues; “recently added,” “needs metadata,” “missing cover art,” and “low bitrate” queues.
 - Waveform/loudness analysis and loudness/peak stats for normalization guidance.
 - M4A/MP3 tag handling with filename fallback when tags are missing.

@@ -165,6 +165,20 @@ def airing_identity(show_name, start):
     return hashlib.sha256(_json_bytes([show_name.strip().casefold(), start.isoformat()])).hexdigest()
 
 
+def invalidate_audit_window(identity):
+    """Mark archived exports eligible for revision after an audit correction."""
+    from app.db_utils import table_exists
+    from app.services.airing_audit import key
+
+    if not table_exists(StationLogAiring.__tablename__):
+        return
+    start, end = day_bounds(identity[1])
+    for airing in StationLogAiring.query.filter(StationLogAiring.starts_at >= start,
+                                                StationLogAiring.starts_at < end):
+        if key(airing.show_name) == identity[0]:
+            airing.updated_at = datetime.utcnow()
+
+
 def register_scheduled_airings(day):
     """Keep pending show windows visible; schedules alone NEVER confirm airtime."""
     from app.models import Show
@@ -196,7 +210,7 @@ def register_scheduled_airings(day):
 
 def save_submission(*, entries, show_name, dj, starts_at, ends_at, recording_file=None,
                     actor="DJ submission (unverified)", show_run_id=None):
-    """Retain revisions. Submission alone never proves that a show aired."""
+    """Retain playlist revisions independently of the evaluated airing status."""
     if ends_at <= starts_at or ends_at - starts_at > timedelta(days=2):
         raise ValueError("Invalid show window")
     identity = airing_identity(show_name, starts_at)
@@ -219,6 +233,9 @@ def save_submission(*, entries, show_name, dj, starts_at, ends_at, recording_fil
         previous = StationLogSubmission.query.filter_by(airing_id=airing.id).order_by(
             StationLogSubmission.revision.desc()).first()
         serialized = [asdict(entry) if is_dataclass(entry) else dict(entry) for entry in entries]
+        for entry in serialized:
+            if entry.get("isrc"):
+                entry.setdefault("isrc_source", "DJ submission")
         submission = StationLogSubmission(airing_id=airing.id,
             revision=previous.revision + 1 if previous else 1, actor=actor,
             entries=serialized, recording_file=recording_file)
@@ -277,7 +294,7 @@ def serialize_event(event):
         details=event.details or {})
 
 
-def _dj_entries(airing, submission, start, end):
+def _dj_entries(airing, submission, start, end, *, status):
     for index, entry in enumerate(submission.entries):
         clock = entry.get("time", "")
         occurred, accuracy = airing.starts_at, "unreported"
@@ -297,14 +314,49 @@ def _dj_entries(airing, submission, start, end):
         yield dict(id=f"submission:{submission.id}:{index}", occurred_at=occurred.isoformat() + "Z",
             received_at=submission.submitted_at.isoformat() + "Z", source="dj_submission",
             source_id=f"{submission.id}:{index}", event_type=entry.get("entry_type") or "content",
-            severity="warning" if accuracy != "DJ reported (minute precision)" else "info",
+            severity="warning" if status != "aired" or accuracy != "DJ reported (minute precision)" else "info",
             code="", title=entry.get("title") or entry.get("message") or "Untitled entry",
             artist=entry.get("artist", ""), album=entry.get("album", ""),
             isrc=entry.get("isrc", ""), track_id=None,
             reported_duration=entry.get("reported_duration"),
             show_name=airing.show_name, dj=airing.dj, airing_id=airing.id,
             time_accuracy=accuracy, details={"revision": submission.revision,
-                "submitted_time": clock, "recording_file": submission.recording_file})
+                "submitted_time": clock, "recording_file": submission.recording_file,
+                "airing_status": status, "isrc_source": entry.get("isrc_source")})
+
+
+def audited_airings(day):
+    from app.models import Show
+    from app.services.airing_audit import station_log_status
+    from app.services.recording_periods import recordings_base_root
+
+    start, end = day_bounds(day)
+    airings = StationLogAiring.query.filter(StationLogAiring.starts_at < end,
+        StationLogAiring.ends_at > start).order_by(StationLogAiring.starts_at, StationLogAiring.id).all()
+    if not airings:
+        return []
+    root = recordings_base_root(create=False)
+    now = datetime.now(station_zone()).replace(tzinfo=None)
+    shows = Show.query.all()
+    rows = []
+    for airing in airings:
+        submission = StationLogSubmission.query.filter_by(airing_id=airing.id).order_by(
+            StationLogSubmission.revision.desc()).first()
+        status = station_log_status(airing, submission, shows=shows, root=root, now=now)
+        rows.append((airing, submission, status))
+
+    # An explicit review wins over an automatically inferred overlapping airing.
+    # Keep both playlists visible even if only one can replace automation.
+    confirmed = [airing for airing, _, status in rows if status == "aired" and airing.status == "aired"]
+    resolved = []
+    for airing, submission, status in rows:
+        if status == "aired" and airing.status != "aired":
+            if any(item.starts_at < airing.ends_at and airing.starts_at < item.ends_at for item in confirmed):
+                status = "unknown"
+            else:
+                confirmed.append(airing)
+        resolved.append((airing, submission, status))
+    return resolved
 
 
 def daily_log(day, *, raw=False):
@@ -313,32 +365,30 @@ def daily_log(day, *, raw=False):
         StationLogEvent.occurred_at < end).order_by(StationLogEvent.occurred_at, StationLogEvent.id).all()
     if raw:
         return [serialize_event(event) for event in events]
-    airings = StationLogAiring.query.filter(StationLogAiring.starts_at < end,
-        StationLogAiring.ends_at > start).order_by(StationLogAiring.starts_at).all()
-    confirmed = [a for a in airings if a.status == "aired"]
+    airings = audited_airings(day)
+    confirmed = [airing for airing, _, status in airings if status == "aired"]
     rows = [serialize_event(event) for event in events if not (
         event.event_type == "playback" and any(
             a.starts_at <= event.occurred_at < a.ends_at for a in confirmed))]
-    for airing in airings:
-        submission = StationLogSubmission.query.filter_by(airing_id=airing.id).order_by(
-            StationLogSubmission.revision.desc()).first()
+    for airing, submission, status in airings:
         label = {"aired": "Show aired", "missed": "Show missed; automation retained",
-                 "unknown": "Airtime unconfirmed; RadioDJ evidence retained"}[airing.status]
-        if airing.status == "aired" and (not submission or not submission.entries):
+                 "unknown": "Airtime unconfirmed; RadioDJ evidence retained"}[status]
+        if status == "aired" and (not submission or not submission.entries):
             label += " — playlist log missing"
         rows.append(dict(id=f"airing:{airing.id}", occurred_at=max(start, airing.starts_at).isoformat() + "Z",
             received_at=airing.updated_at.isoformat() + "Z", source="airing_review",
-            source_id=str(airing.id), event_type="show_window", severity="info" if airing.status == "missed" or
-            (airing.status == "aired" and submission and submission.entries) else "warning",
+            source_id=str(airing.id), event_type="show_window", severity="info" if status == "missed" or
+            (status == "aired" and submission and submission.entries) else "warning",
             code="", title=label, artist="", album="", isrc="", track_id=None,
             reported_duration=None, show_name=airing.show_name, dj=airing.dj, airing_id=airing.id,
-            time_accuracy="confirmed window" if airing.status != "unknown" else "unconfirmed",
+            time_accuracy="manually reviewed" if airing.status == status and status != "unknown" else
+                "airing audit" if status != "unknown" else "unconfirmed",
             details={"starts_at": airing.starts_at.isoformat() + "Z",
-                "ends_at": airing.ends_at.isoformat() + "Z", "status": airing.status,
+                "ends_at": airing.ends_at.isoformat() + "Z", "status": status,
                 "latest_submission_revision": submission.revision if submission else None,
                 "submitted_entries": submission.entries if submission else []}))
-        if airing.status == "aired" and submission:
-            rows.extend(_dj_entries(airing, submission, start, end))
+        if submission:
+            rows.extend(_dj_entries(airing, submission, start, end, status=status))
     return sorted(rows, key=lambda row: (row["occurred_at"], row["id"]))
 
 

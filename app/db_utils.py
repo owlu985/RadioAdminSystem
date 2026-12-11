@@ -11,64 +11,25 @@ def table_exists(table_name: str) -> bool:
     return table_name in inspector.get_table_names()
 
 
-def _playback_session_has_column(column_name: str) -> bool:
-    inspector = inspect(db.engine)
-    if "playback_session" not in inspector.get_table_names():
-        return False
-    try:
-        columns = {col["name"] for col in inspector.get_columns("playback_session")}
-    except Exception:  # noqa: BLE001
-        columns = set()
-    if column_name in columns:
-        return True
-    if db.engine.dialect.name != "sqlite":
-        return False
-    result = db.session.execute(text("PRAGMA table_info(playback_session)")).mappings().all()
-    return any(row.get("name") == column_name for row in result)
-
-
-def ensure_playback_session_schema(logger) -> None:
-    inspector = inspect(db.engine)
-    if "playback_session" not in inspector.get_table_names():
-        return
-    required = {
-        "show_run_id": "INTEGER",
-        "show_name": "VARCHAR(255)",
-        "dj_name": "VARCHAR(255)",
-        "notes": "TEXT",
-        "started_at": "DATETIME",
-        "ended_at": "DATETIME",
-        "automation_mode": "VARCHAR(32)",
-        "created_at": "DATETIME",
-        "updated_at": "DATETIME",
-    }
-    if db.engine.dialect.name != "sqlite":
-        existing = {col["name"] for col in inspector.get_columns("playback_session")}
-        missing = [name for name in required.keys() if name not in existing]
-        if not missing:
-            return
-        logger.warning(
-            "Missing playback_session columns but dialect is %s: %s",
-            db.engine.dialect.name,
-            missing,
-        )
-        return
-    for name, column_type in required.items():
-        if _playback_session_has_column(name):
-            continue
-        try:
-            db.session.execute(text(f"ALTER TABLE playback_session ADD COLUMN {name} {column_type}"))
-        except Exception as exc:  # noqa: BLE001
-            if "duplicate column name" in str(exc).lower() or _playback_session_has_column(name):
-                db.session.rollback()
+def ensure_show_metadata_schema():
+    """Upgrade an existing database without changing show or recording data."""
+    with db.engine.begin() as conn:
+        inspector = inspect(conn)
+        for table, columns in {
+            "dj": {"aliases": "TEXT"},
+            "show": {"aliases": "TEXT", "suspensions": "JSON"},
+        }.items():
+            if not inspector.has_table(table):
                 continue
-            db.session.rollback()
-            raise
-    db.session.commit()
+            existing = {column["name"] for column in inspector.get_columns(table)}
+            for name, kind in columns.items():
+                if name not in existing:
+                    conn.execute(text(f"ALTER TABLE {table} ADD COLUMN {name} {kind}"))
 
 
 def ensure_schema(app, logger) -> None:
     db.create_all()
+    ensure_show_metadata_schema()
 
     insp = inspect(db.engine)
     cols = {col["name"] for col in insp.get_columns("log_entry")}
@@ -227,32 +188,6 @@ def ensure_schema(app, logger) -> None:
                 )
                 """
             ))
-        if "music_cue" not in insp.get_table_names():
-            conn.execute(text(
-                """
-                CREATE TABLE IF NOT EXISTS music_cue (
-                    id INTEGER PRIMARY KEY,
-                    path VARCHAR(500) NOT NULL UNIQUE,
-                    cue_in FLOAT,
-                    intro FLOAT,
-                    outro FLOAT,
-                    cue_out FLOAT,
-                    loop_in FLOAT,
-                    loop_out FLOAT,
-                    hook_in FLOAT,
-                    hook_out FLOAT,
-                    start_next FLOAT,
-                    fade_in FLOAT,
-                    fade_out FLOAT,
-                    updated_at DATETIME NOT NULL
-                )
-                """
-            ))
-        else:
-            cue_cols = {c['name'] for c in insp.get_columns('music_cue')}
-            for name in ["cue_out", "hook_in", "hook_out", "start_next", "loop_in", "loop_out"]:
-                if name not in cue_cols:
-                    conn.execute(text(f"ALTER TABLE music_cue ADD COLUMN {name} FLOAT"))
         if "job_health" not in insp.get_table_names():
             conn.execute(text(
                 """
@@ -331,20 +266,6 @@ def ensure_schema(app, logger) -> None:
                 """
                 CREATE TABLE IF NOT EXISTS now_playing_state (
                     id INTEGER PRIMARY KEY,
-                    session_id INTEGER,
-                    queue_item_id INTEGER,
-                    item_type VARCHAR(32),
-                    kind VARCHAR(32),
-                    title VARCHAR(255),
-                    artist VARCHAR(255),
-                    duration FLOAT,
-                    metadata TEXT,
-                    status VARCHAR(32),
-                    started_at DATETIME,
-                    cue_in FLOAT,
-                    cue_out FLOAT,
-                    fade_out FLOAT,
-                    cues TEXT,
                     override_enabled BOOLEAN NOT NULL DEFAULT 0,
                     updated_at DATETIME NOT NULL
                 )
@@ -353,20 +274,6 @@ def ensure_schema(app, logger) -> None:
         else:
             now_playing_cols = {c["name"] for c in insp.get_columns("now_playing_state")}
             now_playing_additions = {
-                "session_id": "INTEGER",
-                "queue_item_id": "INTEGER",
-                "item_type": "VARCHAR(32)",
-                "kind": "VARCHAR(32)",
-                "title": "VARCHAR(255)",
-                "artist": "VARCHAR(255)",
-                "duration": "FLOAT",
-                "metadata": "TEXT",
-                "status": "VARCHAR(32)",
-                "started_at": "DATETIME",
-                "cue_in": "FLOAT",
-                "cue_out": "FLOAT",
-                "fade_out": "FLOAT",
-                "cues": "TEXT",
                 "override_enabled": "BOOLEAN NOT NULL DEFAULT 0",
                 "updated_at": "DATETIME",
             }
