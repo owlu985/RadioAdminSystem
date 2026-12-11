@@ -2819,7 +2819,7 @@ def set_show_suspension(show_id):
             except Exception:
                 logger.exception("Unable to enable AutoDJ after suspending %s", show_title(show))
                 flash("The show is suspended. RadioDJ could not confirm that AutoDJ was enabled.", "warning")
-            run_radiodj_now_playing_job()
+            run_radiodj_now_playing_job(clear_show_metadata=True)
     refresh_schedule()
     run_show_transition_job()
     flash(f"{show_title(show)} {'suspended' if suspended else 'resumed'}.", "success")

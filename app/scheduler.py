@@ -1103,7 +1103,7 @@ def run_settings_backup_job():
             logger.warning("Settings backup failed: %s", exc)
 
 
-def run_radiodj_now_playing_job():
+def run_radiodj_now_playing_job(*, clear_show_metadata=False):
     if flask_app is None:
         return
     from app.routes.api import _get_cached_radiodj_nowplaying, _push_icecast_metadata
@@ -1122,7 +1122,7 @@ def run_radiodj_now_playing_job():
                     "song": f"{show_name} with {host_label}",
                 })
             track = _get_cached_radiodj_nowplaying(push_icecast=not show, write_log=True)
-            if not show and not track and recordings_paused():
+            if not show and not track and (clear_show_metadata or recordings_paused()):
                 from app.routes.api import _apply_nowplaying_side_effects
                 _apply_nowplaying_side_effects({"title": "Automation"}, push_icecast=True, write_log=False)
         except Exception as exc:  # noqa: BLE001

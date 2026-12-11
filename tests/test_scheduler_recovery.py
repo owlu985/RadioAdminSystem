@@ -120,6 +120,19 @@ def test_suspension_skips_recording_and_preserves_schedule_history():
     assert scheduler_module.scheduled_window_for_date(show, monday.date() + timedelta(days=7))
 
 
+def test_suspension_clears_icecast_show_when_no_music_is_cached(monkeypatch):
+    from app import utils
+    from app.routes import api
+
+    pushes = []
+    monkeypatch.setattr(scheduler_module, "flask_app", Flask(__name__))
+    monkeypatch.setattr(utils, "get_current_show", lambda: None)
+    monkeypatch.setattr(api, "_get_cached_radiodj_nowplaying", lambda **options: None)
+    monkeypatch.setattr(api, "_apply_nowplaying_side_effects", lambda track, **options: pushes.append(track))
+    scheduler_module.run_radiodj_now_playing_job(clear_show_metadata=True)
+    assert pushes == [{"title": "Automation"}]
+
+
 def test_active_show_is_recorded_from_recovery_until_its_scheduled_end(monkeypatch, tmp_path):
     fake_scheduler = FakeScheduler()
     monkeypatch.setattr(scheduler_module, "scheduler", fake_scheduler)
