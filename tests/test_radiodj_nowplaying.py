@@ -12,6 +12,13 @@ def test_same_song_compares_normalized_artist_and_title():
     assert not api._same_song({"artist": "The Artist", "title": "Another Song"}, entry)
 
 
+def test_only_radio_dj_music_types_supply_track_metadata():
+    track = {"Title": "Played item", "Artist": "Artist"}
+    assert api._extract_radiodj_track(track) is None
+    assert api._extract_radiodj_track(dict(track, TrackType="Jingle")) is None
+    assert api._extract_radiodj_track(dict(track, TrackType="Music"))["title"] == "Played item"
+
+
 def test_non_music_payload_keeps_cached_song(monkeypatch):
     cached = {"artist": "Artist", "title": "Song", "is_music": True}
     api._RADIODJ_NOWPLAYING_CACHE.update({

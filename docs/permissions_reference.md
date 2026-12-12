@@ -15,7 +15,7 @@ This table summarizes the built-in roles and the permission scopes that can be g
 | --- | --- |
 | admin | Full control. Also satisfies any admin-only routes. |
 | schedule:edit | Show CRUD, schedule grid, marathon recorder configuration, pause/resume recordings, and schedule exports (including iCal). |
-| music:edit | Music search/edit, cue editor, waveform/loudness tools, metadata enrichment (MusicBrainz), cover-art harvesting, duplicate/quality queues, batch/bulk updates. |
+| music:edit | Music search/edit, waveform/loudness tools, metadata enrichment (MusicBrainz), cover-art harvesting, duplicate/quality queues, batch/bulk updates. |
 | logs:view | Admin log manager (HTML/CSV/DOCX), log exports, compliance views. |
 | users:read | User approval/management pages, role assignments, linked OAuth identity management. |
 | news:edit | News/PSA uploads, rotation schedules, and news-type configuration. |

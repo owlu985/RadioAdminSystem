@@ -3,11 +3,33 @@ import os
 from pathlib import Path
 import shutil
 import time
+from datetime import datetime
 
 import requests
 from flask import current_app
 
 from app.services.runtime_state import locked_state, read_state
+
+
+def overnight_standby_allowed(now):
+    return (current_app.config.get("DJ_STATUS_OVERNIGHT_SCREENSAVER_ENABLED", True)
+            and now.hour < 7)
+
+
+def report_studio_standby(active):
+    with locked_state("studio-display") as state:
+        state["standby_until"] = time.time() + 20 if active else 0
+
+
+def studio_in_standby():
+    from app.scheduler import _active_marathon
+    from app.utils import get_config_timezone, get_current_show
+
+    now = datetime.now(get_config_timezone())
+    return (overnight_standby_allowed(now)
+            and read_state("studio-display").get("standby_until", 0) > time.time()
+            and not get_current_show(now.replace(tzinfo=None))
+            and not _active_marathon())
 
 
 def check_stream_http(url):

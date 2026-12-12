@@ -280,10 +280,12 @@ def show_occurs_on_date(show: Show, show_date) -> bool:
     return _normalize_day(show_date.strftime('%a')) in days
 
 
-def scheduled_window_for_date(show: Show, show_date) -> tuple[datetime, datetime] | None:
+def scheduled_window_for_date(show: Show, show_date, *, include_suspended=False) -> tuple[datetime, datetime] | None:
     if not show_occurs_on_date(show, show_date):
         return None
     start_dt = datetime.combine(show_date, show.start_time)
+    if not include_suspended and show.suspended_at(start_dt):
+        return None
     end_dt = datetime.combine(show_date, show.end_time)
     if show.end_time <= show.start_time:
         end_dt += timedelta(days=1)
@@ -317,6 +319,8 @@ def get_current_absent_show(now: datetime | None = None) -> tuple[Show, DJAbsenc
     if now is None:
         now = datetime.now(get_config_timezone()).replace(tzinfo=None)
     for show in Show.query.all():
+        if show.suspended_at(now):
+            continue
         for show_date in (now.date(), now.date() - timedelta(days=1)):
             window = scheduled_window_for_date(show, show_date)
             if not window:
@@ -347,7 +351,7 @@ def get_current_show(now: datetime | None = None):
         return key in days
 
     for show in today_shows:
-        if not _has_day(show, day_key):
+        if show.suspended_at(now) or not _has_day(show, day_key):
             continue
         window = scheduled_window_for_date(show, now.date())
         if not window:
@@ -359,7 +363,7 @@ def get_current_show(now: datetime | None = None):
             return show
 
     for show in today_shows:
-        if not _has_day(show, yesterday_key):
+        if show.suspended_at(now) or not _has_day(show, yesterday_key):
             continue
         show_date = now.date() - timedelta(days=1)
         window = scheduled_window_for_date(show, show_date)

@@ -90,3 +90,20 @@ to accept future dates for approval.
    period/date-range assumptions used to calculate each ratio.
 5. Add an admin activity history for attendance corrections, including who changed
    the status, when, and why.
+
+
+## Suspending and renaming a show
+
+Use **Shows → Schedule** to suspend or resume a show. Suspension removes it from
+active and upcoming programming and stops any current recorder job for that show.
+A suspended slot is excluded from the possible-airings total. Resume enables
+future eligible slots. The show edit form and DJ edit form have fields for
+previous names. RAMS also keeps the previous name when you rename an existing
+show or DJ, so recordings can be found under the current label.
+
+For an existing safe-mode deployment, use the RAMS virtual environment to add
+the suspension and alias columns before restarting Apache.
+
+~~~bash
+RAMS_WSGI_SAFE_MODE=1 RAMS_RUN_SCHEDULER_ON_STARTUP=0 python -m flask --app 'app:create_app()' upgrade-show-schema
+~~~

@@ -1,6 +1,6 @@
 from datetime import datetime, date, time, timedelta
 import os
-from flask import Blueprint, render_template, request, redirect, url_for, flash, make_response, current_app
+from flask import Blueprint, render_template, request, redirect, url_for, flash, make_response, current_app, session
 from app.models import DJ, Show, ShowRun
 from app.utils import show_display_title, show_primary_host, localize_datetime, get_config_timezone, format_time12, format_datetime_local
 from app.services.airing_dates import log_airing_date, airing_date_for_start
@@ -13,6 +13,7 @@ from app.services.log_export import (
     write_log_csv,
 )
 from app.services.recording_periods import recordings_period_root
+from app.services.show_identity import identity_index, matches_label, show_title
 from app.logger import init_logger
 from app.auth_utils import admin_required
 
@@ -88,6 +89,8 @@ def submit_log():
             entry_type = request.form.get(f"type_{idx}")
             title = request.form.get(f"title_{idx}", "").strip() or ""
             artist = request.form.get(f"artist_{idx}", "").strip() or ""
+            if not (entry_time or title or artist):
+                continue
             message = f"{entry_type} - {title}".strip(" -")
             csv_entries.append(
                 LogCsvEntry(
@@ -99,9 +102,13 @@ def submit_log():
                     title=title,
                     artist=artist if entry_type == "music" else "",
                     message=message,
-                    isrc=request.form.get(f"isrc_{idx}", "").strip(),
+                    isrc=request.form.get(f"isrc_{idx}", "").strip() if entry_type == "music" else "",
                 )
             )
+
+        if not csv_entries:
+            flash("Add at least one log entry before submitting.", "danger")
+            return redirect(url_for("logs.submit_log"))
 
         output_root = recordings_period_root(create=True)
         folder_name = None
@@ -163,6 +170,7 @@ def submit_log():
             flash("CSV saved, but the master station log could not be updated. Ask an administrator to import this CSV.", "warning")
         logger.info("Log CSV written to %s with %s entries.", csv_path, len(csv_entries))
         flash("Log submitted successfully!", "success")
+        session["log_submitted"] = True
         logger.info("Log CSV saved with %s entries", len(rows))
         return redirect(url_for("logs.submit_log"))
 
@@ -191,16 +199,19 @@ def submit_log():
         for s in shows
     ]
     show_runs = ShowRun.query.order_by(ShowRun.start_time.desc()).limit(60).all()
+    show_aliases = identity_index(shows, show_title)
     show_run_payload = [
         {
             "id": run.id,
             "show_name": run.show_name,
             "dj_first_name": run.dj_first_name,
             "dj_last_name": run.dj_last_name,
+            "show_id": next((show.id for show in shows
+                             if matches_label(run.show_name, show_title(show), show_aliases)), None),
             "start_time": localize_datetime(run.start_time).isoformat(),
             "start_label": format_datetime_local(run.start_time),
             "airing_date": airing_date_for_start(
-                [show for show in shows if show_display_title(show) == run.show_name],
+                [show for show in shows if matches_label(run.show_name, show_title(show), show_aliases)],
                 localize_datetime(run.start_time).replace(tzinfo=None),
             ).isoformat(),
         }
@@ -212,6 +223,7 @@ def submit_log():
         djs=dj_payload,
         shows=show_payload,
         show_runs=show_run_payload,
+        submitted=session.pop("log_submitted", False),
     )
 
 

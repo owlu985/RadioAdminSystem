@@ -33,7 +33,11 @@ NWS failures say **NWS info unavailable**, without a numbered code. Forecast
 failures say **Weather unavailable**. No Codes 03, 05, 06, 10 or 11 are added.
 Urgent alerts override overnight dimming. The existing optional overnight logo
 screensaver is retained; a live show, marathon, active alert or unavailable
-monitoring data keeps the status display visible.
+monitoring data keeps the status display visible. While the logo is bouncing,
+Tempest, NWS collection, and the display's now-playing work pause. The display
+checks for a show, marathon, or engineering alert every five seconds and
+resumes normal polling when one appears or at 7 AM. The independent RadioDJ
+updates for Icecast continue overnight.
 
 ## NWS coverage and source handling
 

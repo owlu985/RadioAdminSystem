@@ -37,7 +37,12 @@
     <form method="post">
         <div class="mb-3">
             <label for="show_name" class="form-label">Show Name:</label>
-            <input type="text" name="show_name" id="show_name" class="form-control" value="{{ show.show_name }}">
+            <input type="text" name="show_name" id="show_name" class="form-control" value="{{ show.show_name or '' }}">
+        </div>
+        <div class="mb-3">
+            <label for="aliases" class="form-label">Previous show names</label>
+            <textarea name="aliases" id="aliases" class="form-control" rows="2">{{ show.aliases or '' }}</textarea>
+            <div class="form-text">Enter one name per line to match older recordings.</div>
         </div>
         <div class="mb-3">
             <label for="primary_dj_id" class="form-label">Primary DJ:</label>

@@ -16,7 +16,6 @@ This document collects additional ideas to refine RAMS operations, monitoring, a
 - **Incident timelines**: Build a drill-down view showing probes, alerts, listener drops, and recording restarts on a single timeline to speed troubleshooting.
 
 ## Scheduling & Show Ops
-- **Handoff notes**: DJs leave short notes for the next host; show on the DJ Status screen near show end.
 - **Prep checklists**: Per-show reminders (PSAs, contests, promos) surfaced on dashboard and DJ Status.
 - **Schedule exceptions**: One-off overrides/blackouts and optional notifications to assigned DJs.
 - **iCal write-back**: Optional sync to a shared calendar for visibility outside RAMS.

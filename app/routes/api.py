@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import time
 import threading
-from datetime import datetime, timedelta, timezone, date
+from datetime import datetime, timedelta, timezone
 from flask import Blueprint, jsonify, current_app, request, session, url_for, abort, send_file
 import os
 import json
@@ -15,7 +15,6 @@ from app.models import (
     ShowRun,
     StreamProbe,
     LogEntry,
-    LogSheet,
     DJ,
     Show,
     SavedSearch,
@@ -23,8 +22,6 @@ from app.models import (
     MarathonEvent,
     ArchivistRipResult,
     NowPlayingState,
-    PlaybackQueueItem,
-    PlaybackSession,
     db,
 )
 from app.utils import (
@@ -43,22 +40,17 @@ from app.utils import (
     get_current_absent_show,
     uncovered_approved_absence_for_window,
 )
-from app.services.show_run_service import get_or_create_active_run, start_show_run, end_show_run
+from app.services.show_run_service import get_or_create_active_run
 from app.services.radiodj_client import import_news_or_calendar, RadioDJClient
 from app.services.detection import probe_stream
 from app.services import api_cache
-from app.services.show_automator import QueueItem, ShowAutomatorService, plan_automation_step
-from app.services.serialization import deserialize_json_field
 from app.services.stream_monitor import fetch_icecast_listeners, recent_icecast_stats
 from app.services.library.music_search import (
-    auto_fill_missing_cues,
     search_music,
     get_music_index,
     get_track,
     bulk_update_metadata,
     queues_snapshot,
-    load_cue,
-    save_cue,
     scan_library,
     find_duplicates_and_quality,
     lookup_musicbrainz,
@@ -76,7 +68,6 @@ from app.services.archivist_db import (
     cleanup_album_tmp,
 )
 from app.services.library.library_index import get_library_index_status, start_library_index_job
-from app.db_utils import ensure_playback_session_schema
 from sqlalchemy import func
 from app.logger import init_logger
 from app.auth_utils import permission_required
@@ -92,183 +83,6 @@ _RADIODJ_NOWPLAYING_CACHE: dict[str, float | dict | None] = {
     "last_pushed_track_id": None,
 }
 _RADIODJ_NOWPLAYING_LOCK = threading.Lock()
-
-
-def _serialize_queue_item(item: PlaybackQueueItem) -> dict:
-    return {
-        "id": item.id,
-        "session_id": item.session_id,
-        "position": item.position,
-        "type": item.item_type,
-        "kind": item.kind or item.item_type,
-        "title": item.title,
-        "artist": item.artist,
-        "duration": item.duration,
-        "metadata": deserialize_json_field(item.item_metadata),
-        "cues": deserialize_json_field(item.cues),
-        "created_at": item.created_at.isoformat(),
-    }
-
-
-def _serialize_now_playing(state: NowPlayingState | None) -> dict | None:
-    if not state:
-        return None
-    return {
-        "session_id": state.session_id,
-        "queue_item_id": state.queue_item_id,
-        "type": state.item_type,
-        "kind": state.kind or state.item_type,
-        "title": state.title,
-        "artist": state.artist,
-        "duration": state.duration,
-        "metadata": deserialize_json_field(state.item_metadata),
-        "status": state.status,
-        "started_at": state.started_at.isoformat() if state.started_at else None,
-        "cue_in": state.cue_in,
-        "cue_out": state.cue_out,
-        "fade_out": state.fade_out,
-        "cues": deserialize_json_field(state.cues),
-        "updated_at": state.updated_at.isoformat(),
-    }
-
-
-def _parse_timestamp(value: str | int | float | None) -> datetime:
-    if value is None:
-        return datetime.utcnow()
-    if isinstance(value, (int, float)):
-        return datetime.utcfromtimestamp(value)
-    if isinstance(value, str):
-        try:
-            dt = datetime.fromisoformat(value.replace("Z", "+00:00"))
-            if dt.tzinfo:
-                return dt.astimezone(timezone.utc).replace(tzinfo=None)
-            return dt
-        except ValueError:
-            return datetime.utcnow()
-    return datetime.utcnow()
-
-
-def _split_dj_name(name: str | None) -> tuple[str, str]:
-    if not name:
-        return ("", "")
-    parts = [part for part in name.split() if part]
-    if len(parts) >= 2:
-        return parts[0], " ".join(parts[1:])
-    return parts[0], "DJ"
-
-
-def _resolve_show_metadata(payload: dict) -> dict:
-    show_name = (payload.get("show_name") or payload.get("show") or "").strip()
-    dj_first = (payload.get("dj_first_name") or "").strip()
-    dj_last = (payload.get("dj_last_name") or "").strip()
-    dj_name = (payload.get("dj_name") or "").strip()
-
-    if (not dj_first or not dj_last) and dj_name:
-        dj_first, dj_last = _split_dj_name(dj_name)
-
-    current_show = get_current_show()
-    if current_show:
-        if not show_name:
-            show_name = show_display_title(current_show)
-        if not dj_first or not dj_last:
-            dj_first, dj_last = show_primary_host(current_show)
-
-    if not show_name:
-        show_name = "Unscheduled Show"
-    if not dj_first:
-        dj_first = "Unknown"
-    if not dj_last:
-        dj_last = "DJ"
-
-    return {
-        "show_name": show_name,
-        "dj_first_name": dj_first,
-        "dj_last_name": dj_last,
-        "dj_name": f"{dj_first} {dj_last}".strip(),
-    }
-
-
-def _resolve_show_date(payload: dict) -> date:
-    raw = payload.get("show_date")
-    if isinstance(raw, str) and raw.strip():
-        try:
-            return datetime.strptime(raw, "%Y-%m-%d").date()
-        except ValueError:
-            return datetime.utcnow().date()
-    return datetime.utcnow().date()
-
-
-def _get_playback_session() -> PlaybackSession:
-    requested = request.headers.get("X-Playback-Session") or request.args.get("session_id")
-    stored = session.get("playback_session_id")
-    session_id = requested or stored
-    playback = None
-    if session_id:
-        try:
-            playback = db.session.get(PlaybackSession, int(session_id))
-        except (TypeError, ValueError):
-            playback = None
-    if requested and not playback:
-        abort(404, description="playback_session_not_found")
-    if not playback:
-        ensure_playback_session_schema(logger)
-        playback = PlaybackSession()
-        db.session.add(playback)
-        db.session.commit()
-        session["playback_session_id"] = playback.id
-    return playback
-
-
-def _touch_playback_session(playback: PlaybackSession) -> None:
-    playback.updated_at = datetime.utcnow()
-    db.session.add(playback)
-
-
-def _queue_items(session_id: int) -> list[PlaybackQueueItem]:
-    return PlaybackQueueItem.query.filter_by(session_id=session_id).order_by(PlaybackQueueItem.position).all()
-
-
-def _resequence_queue(items: list[PlaybackQueueItem]) -> None:
-    for idx, item in enumerate(items):
-        item.position = idx
-        db.session.add(item)
-
-
-def _now_playing_for(session_id: int) -> NowPlayingState:
-    state = NowPlayingState.query.filter_by(session_id=session_id).first()
-    if not state:
-        state = NowPlayingState(session_id=session_id, status="idle", updated_at=datetime.utcnow())
-        db.session.add(state)
-        db.session.flush()
-    return state
-
-
-def _set_now_playing_from_item(state: NowPlayingState, item: PlaybackQueueItem | None, status: str) -> None:
-    state.queue_item_id = item.id if item else None
-    state.item_type = item.item_type if item else None
-    state.kind = item.kind if item else None
-    state.title = item.title if item else None
-    state.artist = item.artist if item else None
-    state.duration = item.duration if item else None
-    state.item_metadata = item.item_metadata if item else None
-    state.cues = item.cues if item else None
-    state.status = status
-    state.started_at = datetime.utcnow() if item else None
-    state.updated_at = datetime.utcnow()
-    db.session.add(state)
-
-
-def _normalize_plan_payload(payload: dict | None) -> dict | None:
-    if not payload:
-        return None
-    data = dict(payload)
-    if "kind" not in data and "type" in data:
-        data["kind"] = data.get("type")
-    cues = data.get("cues") or data.get("cue")
-    if cues is not None:
-        data["cues"] = cues
-    return data
-
 
 
 def _serialize_show_run(run: ShowRun) -> dict:
@@ -556,7 +370,7 @@ def _get_cached_radiodj_nowplaying(*, push_icecast: bool = False, write_log: boo
             'title': _strip_p_tag(raw.get('title')), 'artist': _strip_p_tag(raw.get('artist')),
             'album': _strip_p_tag(raw.get('album')), 'started_at': raw.get('dateplayed'),
             'elapsed': raw.get('elapsed'), 'duration': raw.get('duration'),
-            'is_music': str(raw.get('tracktype') or 'music').lower() == 'music',
+            'is_music': str(raw.get('tracktype') or '').strip().casefold() == 'music',
         }
         previous = _RADIODJ_NOWPLAYING_CACHE.get('current_item') or {}
         try:
@@ -590,7 +404,7 @@ def _extract_radiodj_track(payload: dict) -> Optional[dict]:
     raw_track_type = track_payload.get("TrackType") or track_payload.get("tracktype") or ""
     track_type = str(raw_track_type).strip().lower()
     track_type_label = track_type or None
-    is_music = not track_type or track_type == "music"
+    is_music = track_type == "music"
     if not is_music:
         return None
     artist = _strip_p_tag(track_payload.get("Artist") or track_payload.get("artist"))
@@ -1312,56 +1126,6 @@ def music_scan_library():
     return jsonify(snapshot)
 
 
-@api_bp.route("/music/cue", methods=["GET", "POST"])
-def music_cue():
-    path = request.values.get("path")
-    if not path:
-        return jsonify({"status": "error", "message": "path required"}), 400
-    if request.method == "GET":
-        include_track = request.args.get("include_track") in {"1", "true", "yes"}
-        cue = load_cue(path)
-        had_existing_cue = cue is not None
-        cue_payload = {
-            "cue_in": cue.cue_in if cue else None,
-            "intro": cue.intro if cue else None,
-            "outro": cue.outro if cue else None,
-            "cue_out": cue.cue_out if cue else None,
-            "loop_in": cue.loop_in if cue else None,
-            "loop_out": cue.loop_out if cue else None,
-            "hook_in": cue.hook_in if cue else None,
-            "hook_out": cue.hook_out if cue else None,
-            "start_next": cue.start_next if cue else None,
-            "fade_in": cue.fade_in if cue else None,
-            "fade_out": cue.fade_out if cue else None,
-        }
-        cue_payload = auto_fill_missing_cues(path, cue_payload)
-        response = {
-            "path": path,
-            "cue": cue_payload,
-            "generated_cues": (not had_existing_cue) and any(value is not None for value in cue_payload.values()),
-        }
-        if include_track:
-            track = get_track(path)
-            response["track"] = track
-            response["generated_waveform"] = bool(track and track.get("peaks"))
-        return jsonify(response)
-    payload = request.get_json(force=True, silent=True) or {}
-    cue = save_cue(path, payload)
-    return jsonify({"status": "ok", "cue": {
-        "cue_in": cue.cue_in,
-        "intro": cue.intro,
-        "loop_in": cue.loop_in,
-        "loop_out": cue.loop_out,
-        "outro": cue.outro,
-        "cue_out": cue.cue_out,
-        "hook_in": cue.hook_in,
-        "hook_out": cue.hook_out,
-        "start_next": cue.start_next,
-        "fade_in": cue.fade_in,
-        "fade_out": cue.fade_out,
-    }})
-
-
 @api_bp.route("/schedule")
 def schedule_api():
     tz = get_config_timezone_name()
@@ -1380,6 +1144,8 @@ def schedule_api():
     ).all()
     events = []
     for show in shows:
+        if show.is_suspended:
+            continue
         days = [d.strip() for d in (show.days_of_week or "").split(',') if d.strip()]
         for day in days:
             absence = None
@@ -1814,438 +1580,21 @@ def radiodj_autodj():
     return jsonify(result)
 
 
-@api_bp.route("/playback/session", methods=["GET", "POST"])
-def playback_session():
-    playback = _get_playback_session()
-    if request.method == "POST":
-        payload = request.get_json(silent=True) or {}
-        automation_mode = payload.get("automation_mode")
-        if automation_mode in {"manual", "automation"}:
-            playback.automation_mode = automation_mode
-        playback.show_name = payload.get("show_name", playback.show_name)
-        playback.dj_name = payload.get("dj_name", playback.dj_name)
-        playback.notes = payload.get("notes", playback.notes)
-        _touch_playback_session(playback)
-        db.session.commit()
-    return jsonify({
-        "id": playback.id,
-        "show_run_id": playback.show_run_id,
-        "log_sheet_id": session.get("playback_log_sheet_id"),
-        "automation_mode": playback.automation_mode,
-        "show_name": playback.show_name,
-        "dj_name": playback.dj_name,
-        "notes": playback.notes,
-        "created_at": playback.created_at.isoformat(),
-        "updated_at": playback.updated_at.isoformat(),
-    })
-
-
-@api_bp.route("/playback/show/start", methods=["POST"])
-def playback_show_start():
-    playback = _get_playback_session()
-    payload = request.get_json(silent=True) or {}
-    meta = _resolve_show_metadata(payload)
-    show_date = _resolve_show_date(payload)
-    show_run = start_show_run(
-        dj_first_name=meta["dj_first_name"],
-        dj_last_name=meta["dj_last_name"],
-        show_name=meta["show_name"],
-    )
-    log_sheet = LogSheet(
-        dj_first_name=meta["dj_first_name"],
-        dj_last_name=meta["dj_last_name"],
-        show_name=meta["show_name"],
-        show_date=show_date,
-    )
-    db.session.add(log_sheet)
-    db.session.flush()
-    session["playback_log_sheet_id"] = log_sheet.id
-    playback.show_run_id = show_run.id
-    playback.show_name = meta["show_name"]
-    playback.dj_name = meta["dj_name"]
-    playback.started_at = datetime.utcnow()
-    _touch_playback_session(playback)
-    log_entry = LogEntry(
-        show_run_id=show_run.id,
-        log_sheet_id=log_sheet.id,
-        timestamp=datetime.utcnow(),
-        entry_time=datetime.utcnow().time(),
-        entry_type="show",
-        title=meta["show_name"],
-        artist=meta["dj_name"],
-        message=f"Show started: {meta['show_name']}",
-    )
-    db.session.add(log_entry)
-    db.session.add(playback)
-    db.session.commit()
-    return jsonify({
-        "status": "ok",
-        "show_run_id": show_run.id,
-        "log_sheet_id": log_sheet.id,
-        "show_name": meta["show_name"],
-        "dj_name": meta["dj_name"],
-        "started_at": show_run.start_time.isoformat(),
-    })
-
-
-@api_bp.route("/playback/show/stop", methods=["POST"])
-def playback_show_stop():
-    playback = _get_playback_session()
-    payload = request.get_json(silent=True) or {}
-    show_run_id = payload.get("show_run_id") or playback.show_run_id
-    log_sheet_id = payload.get("log_sheet_id") or session.get("playback_log_sheet_id")
-    if not show_run_id:
-        return jsonify({"status": "error", "message": "show_run_id required"}), 400
-    try:
-        show_run_id = int(show_run_id)
-    except (TypeError, ValueError):
-        return jsonify({"status": "error", "message": "invalid_show_run_id"}), 400
-    try:
-        show_run = end_show_run(show_run_id)
-    except ValueError:
-        return jsonify({"status": "error", "message": "show_run_not_found"}), 404
-    playback.ended_at = datetime.utcnow()
-    _touch_playback_session(playback)
-    log_entry = LogEntry(
-        show_run_id=show_run.id,
-        log_sheet_id=log_sheet_id,
-        timestamp=datetime.utcnow(),
-        entry_time=datetime.utcnow().time(),
-        entry_type="show",
-        title=show_run.show_name,
-        artist=f"{show_run.dj_first_name} {show_run.dj_last_name}".strip(),
-        message=f"Show ended: {show_run.show_name}",
-    )
-    db.session.add(log_entry)
-    db.session.add(playback)
-    db.session.commit()
-    session.pop("playback_log_sheet_id", None)
-    return jsonify({
-        "status": "ok",
-        "show_run_id": show_run.id,
-        "log_sheet_id": log_sheet_id,
-        "ended_at": show_run.end_time.isoformat() if show_run.end_time else None,
-    })
-
-
-@api_bp.route("/playback/log", methods=["POST"])
-def playback_log_entry():
-    playback = _get_playback_session()
-    payload = request.get_json(silent=True) or {}
-    show_run_id = payload.get("show_run_id") or playback.show_run_id
-    log_sheet_id = payload.get("log_sheet_id") or session.get("playback_log_sheet_id")
-    if not show_run_id:
-        return jsonify({"status": "error", "message": "show_run_id required"}), 400
-    if not log_sheet_id:
-        return jsonify({"status": "error", "message": "log_sheet_id required"}), 400
-    try:
-        show_run_id = int(show_run_id)
-    except (TypeError, ValueError):
-        return jsonify({"status": "error", "message": "invalid_show_run_id"}), 400
-    timestamp = _parse_timestamp(payload.get("timestamp"))
-    entry_type = (payload.get("entry_type") or payload.get("type") or payload.get("kind") or "").strip() or None
-    title = payload.get("title")
-    artist = payload.get("artist")
-    duration = payload.get("duration")
-    event = payload.get("event") or "log"
-    reason = payload.get("reason")
-    message = payload.get("message")
-    if not message:
-        detail = f"{event}: {entry_type or 'item'}"
-        if title:
-            detail = f"{detail} - {title}"
-        message = detail
-    description_payload = {
-        "event": event,
-        "reason": reason,
-        "duration": duration,
-        "metadata": payload.get("metadata"),
-    }
-    if not any(value is not None for value in description_payload.values()):
-        description_payload = None
-    entry = LogEntry(
-        show_run_id=show_run_id,
-        log_sheet_id=log_sheet_id,
-        timestamp=timestamp,
-        entry_time=timestamp.time(),
-        entry_type=entry_type,
-        title=title,
-        artist=artist,
-        message=message,
-        description=json.dumps(description_payload) if description_payload else None,
-    )
-    db.session.add(entry)
-    db.session.commit()
-    return jsonify({"status": "ok", "entry_id": entry.id})
-
-
-@api_bp.route("/playback/session/attach", methods=["POST"])
-def playback_session_attach():
-    payload = request.get_json(silent=True) or {}
-    session_id = payload.get("session_id")
-    if not session_id:
-        return jsonify({"status": "error", "message": "session_id required"}), 400
-    playback = db.session.get(PlaybackSession, session_id)
-    if not playback:
-        return jsonify({"status": "error", "message": "playback_session_not_found"}), 404
-    session["playback_session_id"] = playback.id
-    return jsonify({
-        "status": "ok",
-        "session": {
-            "id": playback.id,
-            "automation_mode": playback.automation_mode,
-            "show_name": playback.show_name,
-            "dj_name": playback.dj_name,
-            "notes": playback.notes,
-        },
-    })
-
-
-@api_bp.route("/show-automator/state", methods=["GET"])
-def show_automator_state():
-    playback = _get_playback_session()
-    items = _queue_items(playback.id)
-    now_playing = _serialize_now_playing(_now_playing_for(playback.id))
-    service = ShowAutomatorService.from_session(session)
-    return jsonify({
-        "session_id": playback.id,
-        "queue": [_serialize_queue_item(item) for item in items],
-        "now_playing": now_playing,
-        "plan": service.session_state,
-    })
-
-
-@api_bp.route("/show-automator/plan", methods=["POST"])
-def show_automator_plan():
-    payload = request.get_json(silent=True) or {}
-    current_payload = _normalize_plan_payload(payload.get("current"))
-    next_payload = _normalize_plan_payload(payload.get("next"))
-    overlay_payload = _normalize_plan_payload(payload.get("overlay"))
-    current_position = payload.get("current_position", payload.get("position", 0.0))
-    try:
-        current_position = float(current_position)
-    except (TypeError, ValueError):
-        return jsonify({"status": "error", "message": "invalid_position"}), 400
-    plan = plan_automation_step(
-        session=session,
-        current=QueueItem.from_payload(current_payload) if current_payload else None,
-        next_item=QueueItem.from_payload(next_payload) if next_payload else None,
-        overlay_item=QueueItem.from_payload(overlay_payload) if overlay_payload else None,
-        current_position=max(0.0, current_position),
-    )
-    return jsonify({"status": "ok", "plan": plan})
-
-
-@api_bp.route("/playback/queue", methods=["GET"])
-def playback_queue_list():
-    playback = _get_playback_session()
-    items = _queue_items(playback.id)
-    now_playing = _serialize_now_playing(_now_playing_for(playback.id))
-    return jsonify({
-        "session_id": playback.id,
-        "queue": [_serialize_queue_item(item) for item in items],
-        "now_playing": now_playing,
-    })
-
-
-@api_bp.route("/playback/queue/enqueue", methods=["POST"])
-def playback_queue_enqueue():
-    playback = _get_playback_session()
-    payload = request.get_json(silent=True) or {}
-    item_type = (payload.get("type") or payload.get("kind") or "").lower()
-    if item_type not in QUEUE_ITEM_TYPES:
-        return jsonify({"status": "error", "message": "invalid_type"}), 400
-    item_kind = (payload.get("kind") or item_type or "").lower()
-    if item_kind not in QUEUE_ITEM_TYPES:
-        item_kind = item_type
-    items = _queue_items(playback.id)
-    position = payload.get("position")
-    if position is None:
-        position = len(items)
-    else:
-        try:
-            position = int(position)
-        except (TypeError, ValueError):
-            return jsonify({"status": "error", "message": "invalid_position"}), 400
-        position = max(0, min(position, len(items)))
-    metadata = payload.get("metadata")
-    cues = payload.get("cues") or payload.get("cue")
-    item = PlaybackQueueItem(
-        session_id=playback.id,
-        position=position,
-        item_type=item_type,
-        kind=item_kind,
-        title=payload.get("title"),
-        artist=payload.get("artist"),
-        duration=payload.get("duration"),
-        item_metadata=json.dumps(metadata) if metadata is not None else None,
-        cues=json.dumps(cues) if cues is not None else None,
-    )
-    items.insert(position, item)
-    db.session.add(item)
-    _resequence_queue(items)
-    _touch_playback_session(playback)
-    db.session.commit()
-    return jsonify({"status": "ok", "item": _serialize_queue_item(item)})
-
-
-@api_bp.route("/playback/queue/dequeue", methods=["POST"])
-def playback_queue_dequeue():
-    playback = _get_playback_session()
-    payload = request.get_json(silent=True) or {}
-    item_id = payload.get("item_id")
-    if item_id is not None:
-        try:
-            item_id = int(item_id)
-        except (TypeError, ValueError):
-            return jsonify({"status": "error", "message": "invalid_item_id"}), 400
-    items = _queue_items(playback.id)
-    target = None
-    if item_id is not None:
-        target = next((item for item in items if item.id == item_id), None)
-    elif items:
-        target = items[0]
-    if not target:
-        return jsonify({"status": "error", "message": "item_not_found"}), 404
-    db.session.delete(target)
-    items = [item for item in items if item.id != target.id]
-    _resequence_queue(items)
-    _touch_playback_session(playback)
-    db.session.commit()
-    return jsonify({"status": "ok", "item": _serialize_queue_item(target)})
-
-
-@api_bp.route("/playback/queue/move", methods=["POST"])
-def playback_queue_move():
-    playback = _get_playback_session()
-    payload = request.get_json(silent=True) or {}
-    item_id = payload.get("item_id")
-    new_position = payload.get("position")
-    if item_id is None or new_position is None:
-        return jsonify({"status": "error", "message": "item_id and position required"}), 400
-    try:
-        item_id = int(item_id)
-    except (TypeError, ValueError):
-        return jsonify({"status": "error", "message": "invalid_item_id"}), 400
-    items = _queue_items(playback.id)
-    target = next((item for item in items if item.id == item_id), None)
-    if not target:
-        return jsonify({"status": "error", "message": "item_not_found"}), 404
-    try:
-        new_position = int(new_position)
-    except (TypeError, ValueError):
-        return jsonify({"status": "error", "message": "invalid_position"}), 400
-    items = [item for item in items if item.id != target.id]
-    new_position = max(0, min(new_position, len(items)))
-    items.insert(new_position, target)
-    _resequence_queue(items)
-    _touch_playback_session(playback)
-    db.session.commit()
-    return jsonify({"status": "ok", "queue": [_serialize_queue_item(item) for item in items]})
-
-
-@api_bp.route("/playback/queue/skip", methods=["POST"])
-def playback_queue_skip():
-    playback = _get_playback_session()
-    items = _queue_items(playback.id)
-    now_playing = _now_playing_for(playback.id)
-    if now_playing.queue_item_id:
-        items = [item for item in items if item.id != now_playing.queue_item_id]
-        item = db.session.get(PlaybackQueueItem, now_playing.queue_item_id)
-        if item:
-            db.session.delete(item)
-    next_item = items[0] if items else None
-    if next_item:
-        items = items[1:]
-        db.session.delete(next_item)
-    _set_now_playing_from_item(now_playing, next_item, status="playing" if next_item else "idle")
-    _resequence_queue(items)
-    _touch_playback_session(playback)
-    db.session.commit()
-    return jsonify({
-        "status": "ok",
-        "now_playing": _serialize_now_playing(now_playing),
-        "queue": [_serialize_queue_item(item) for item in items],
-    })
-
-
-@api_bp.route("/playback/queue/cue", methods=["POST"])
-def playback_queue_cue():
-    playback = _get_playback_session()
-    payload = request.get_json(silent=True) or {}
-    now_playing = _now_playing_for(playback.id)
-    if not now_playing.queue_item_id and not now_playing.title:
-        return jsonify({"status": "error", "message": "nothing_playing"}), 400
-    now_playing.cue_in = payload.get("cue_in", now_playing.cue_in)
-    now_playing.cue_out = payload.get("cue_out", now_playing.cue_out)
-    now_playing.updated_at = datetime.utcnow()
-    _touch_playback_session(playback)
-    db.session.add(now_playing)
-    db.session.commit()
-    return jsonify({"status": "ok", "now_playing": _serialize_now_playing(now_playing)})
-
-
-@api_bp.route("/playback/queue/fade", methods=["POST"])
-def playback_queue_fade():
-    playback = _get_playback_session()
-    payload = request.get_json(silent=True) or {}
-    now_playing = _now_playing_for(playback.id)
-    if not now_playing.queue_item_id and not now_playing.title:
-        return jsonify({"status": "error", "message": "nothing_playing"}), 400
-    now_playing.fade_out = payload.get("fade_out", now_playing.fade_out)
-    now_playing.updated_at = datetime.utcnow()
-    _touch_playback_session(playback)
-    db.session.add(now_playing)
-    db.session.commit()
-    return jsonify({"status": "ok", "now_playing": _serialize_now_playing(now_playing)})
-
-
-@api_bp.route("/playback/now-playing", methods=["POST"])
-def playback_set_now_playing():
-    playback = _get_playback_session()
-    payload = request.get_json(silent=True) or {}
-    now_playing = _now_playing_for(playback.id)
-    item_id = payload.get("item_id")
-    status = payload.get("status", "playing")
-    if item_id is not None:
-        try:
-            item_id = int(item_id)
-        except (TypeError, ValueError):
-            return jsonify({"status": "error", "message": "invalid_item_id"}), 400
-        item = PlaybackQueueItem.query.filter_by(session_id=playback.id, id=item_id).first()
-        if not item:
-            return jsonify({"status": "error", "message": "item_not_found"}), 404
-        db.session.delete(item)
-        _set_now_playing_from_item(now_playing, item, status=status)
-    else:
-        now_playing.queue_item_id = None
-        now_playing.item_type = payload.get("type", now_playing.item_type)
-        now_playing.kind = payload.get("kind", now_playing.kind)
-        now_playing.title = payload.get("title", now_playing.title)
-        now_playing.artist = payload.get("artist", now_playing.artist)
-        now_playing.duration = payload.get("duration", now_playing.duration)
-        metadata = payload.get("metadata")
-        if metadata is not None:
-            now_playing.item_metadata = json.dumps(metadata)
-        cues = payload.get("cues") or payload.get("cue")
-        if cues is not None:
-            now_playing.cues = json.dumps(cues)
-        now_playing.status = status
-        now_playing.started_at = datetime.utcnow()
-        now_playing.updated_at = datetime.utcnow()
-        db.session.add(now_playing)
-    _touch_playback_session(playback)
-    db.session.commit()
-    return jsonify({"status": "ok", "now_playing": _serialize_now_playing(now_playing)})
-
-
 @api_bp.route('/studio/status')
 def studio_status():
-    from app.services.studio_monitor import monitor_snapshot
+    from app.scheduler import _active_marathon
+    from app.services.studio_monitor import monitor_snapshot, overnight_standby_allowed, report_studio_standby
     from app.services.weather_alerts import weather_alert_snapshot
     monitor = monitor_snapshot()
-    base = now_playing().get_json()
     schedule_now = datetime.now(get_config_timezone())
+    marathon = _active_marathon()
+    if request.args.get("standby") == "1":
+        standby = (overnight_standby_allowed(schedule_now) and not marathon and not monitor['alerts']
+                   and not get_current_show(schedule_now.replace(tzinfo=None)))
+        report_studio_standby(standby)
+        if standby:
+            return jsonify(standby=True)
+    base = now_playing().get_json()
     next_show = base.get('next_show')
     if next_show:
         start_at = next_show.get('window', {}).get('start_at')
@@ -2262,14 +1611,17 @@ def studio_status():
         base.update(status='automation' if active else 'unknown', track=None, history=[])
         if active:
             item = dict(_RADIODJ_NOWPLAYING_CACHE.get('current_item') or {})
-            if item.get('is_music') and item.get('title') and item.get('artist'):
-                query = urlencode({field: item.get(field) or '' for field in ('artist', 'title', 'album')})
-                item['cover_url'] = f"/api/studio/cover?{query}"
-            base['track'] = item
+            if item.get('is_music'):
+                if item.get('title') and item.get('artist'):
+                    query = urlencode({field: item.get(field) or '' for field in ('artist', 'title', 'album')})
+                    item['cover_url'] = f"/api/studio/cover?{query}"
+                base['track'] = item
             recent = recent_tracks(history_only=True).get_json()['tracks']
             # Drop only the latest matching play, retaining legitimate older repeats.
             if item.get('is_music') and recent and _same_song(item, SimpleNamespace(**recent[0])):
                 recent = recent[1:]
             base['history'] = recent[:2]
-    return jsonify(now=base, monitor=monitor, nws=weather_alert_snapshot(),
+    if marathon:
+        base['marathon'] = {'name': marathon.name}
+    return jsonify(standby=False, now=base, monitor=monitor, nws=weather_alert_snapshot(),
                    timezone=get_config_timezone_name())

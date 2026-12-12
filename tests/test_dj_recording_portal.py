@@ -107,6 +107,27 @@ def test_portal_only_lists_and_serves_assigned_show(portal_app):
     assert client.get(f"/dj-recordings/audio/{other_token}").status_code == 404
 
 
+def test_old_show_and_dj_names_resolve_to_current_recordings_filters(portal_app):
+    from app.main_routes import _collect_recordings
+
+    app, recordings = portal_app
+    dj_id, code, own_file, _ = _seed(app, recordings)
+    with app.app_context():
+        dj = db.session.get(DJ, dj_id)
+        dj.aliases, dj.first_name = "Alex Smith", "Avery"
+        show = dj.shows[0]
+        show.aliases, show.show_name = "Friday Night Radio", "Friday Live"
+        show.host_first_name = "Avery"
+        db.session.commit()
+        rows = _collect_recordings(show="Friday Live", dj="Avery Smith", period="Fall 2026")
+        assert [entry.filename for entry in rows] == [own_file.name]
+    client = app.test_client()
+    client.post("/dj-recordings", data={"code": code}, follow_redirects=True)
+    response = client.get("/dj-recordings/archive", query_string={"show": "Friday Live", "period": "Fall 2026"})
+    assert response.status_code == 200
+    assert b"Friday Night Radio" in response.data
+
+
 def test_download_requires_disclaimer_acknowledgement_and_revocation_ends_session(portal_app):
     app, recordings = portal_app
     dj_id, code, own_file, _ = _seed(app, recordings)
@@ -239,7 +260,7 @@ def test_all_periods_renders_surrogate_filename_and_preserves_path(portal_app, m
     assert b"old_??.mp3" in response.data
     entry = main_routes._collect_recordings(period="__all__")[0]
     assert entry.full_path == full
-    assert main_routes._resolve_recording_path(entry.token) == os.path.normcase(os.path.abspath(full))
+    assert main_routes._resolve_recording_path(entry.token) == os.path.abspath(full)
     assert client.get(f"/dj-recordings/view/{entry.token}").status_code == 200
 
 
@@ -251,7 +272,7 @@ def test_recording_tokens_keep_old_links_and_root_validation(portal_app, tmp_pat
     outside = tmp_path / "outside.mp3"
     outside.write_bytes(b"private")
     old_token = base64.urlsafe_b64encode(str(own).encode()).decode()
-    assert _resolve_recording_path(old_token) == os.path.normcase(os.path.abspath(own))
+    assert _resolve_recording_path(old_token) == os.path.abspath(own)
     assert _resolve_recording_path(encode_media_token(str(outside))) is None
     assert _resolve_recording_path("invalid token") is None
 

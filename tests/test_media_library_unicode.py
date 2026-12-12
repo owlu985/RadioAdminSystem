@@ -37,7 +37,7 @@ def test_list_media_replaces_invalid_display_surrogates_without_changing_spacing
         },
     )
     monkeypatch.setattr(media_library, "load_media_meta", lambda unused_path: {})
-    monkeypatch.setattr(media_library, "load_cue", lambda unused_path: None)
+    monkeypatch.setattr(media_library, "_read_radiodj_cue_tag", lambda unused_path: {})
     monkeypatch.setattr(media_library, "get_asset_metadata", lambda unused_path, unused_kind: {})
     app.add_url_rule("/media/file/<path:token>", "main.media_file", lambda token: token)
 
@@ -78,8 +78,8 @@ def test_list_media_probes_audio_only_for_requested_page_and_kind(monkeypatch):
     )
     monkeypatch.setattr(
         media_library,
-        "load_cue",
-        lambda path: loaded_cues.append(path) or None,
+        "_read_radiodj_cue_tag",
+        lambda path: loaded_cues.append(path) or {},
     )
     monkeypatch.setattr(media_library, "get_asset_metadata", lambda unused_path, unused_kind: {})
     app.add_url_rule("/media/file/<path:token>", "main.media_file", lambda token: token)

@@ -203,11 +203,6 @@ def dj_status_page():
     return render_template("dj_status.html")
 
 
-@main_bp.route('/schedule/grid')
-def schedule_grid():
-    return render_template('schedule_grid.html')
-
-
 @main_bp.route('/schedule/ical')
 def schedule_ical():
     shows = Show.query.order_by(Show.days_of_week, Show.start_time).all()
@@ -218,6 +213,8 @@ def schedule_ical():
         f"X-WR-TIMEZONE:{tz}",
     ]
     for show in shows:
+        if show.is_suspended:
+            continue
         days = [d.strip() for d in (show.days_of_week or "").split(',') if d.strip()]
         for day in days:
             uid = f"show-{show.id}-{day}@rams"
