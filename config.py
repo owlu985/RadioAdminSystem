@@ -155,6 +155,9 @@ class Config:
     NOW_PLAYING_OVERRIDE_ENABLED = False
 
     # Independent, read-only RadioDJ MySQL/MariaDB history connection.
+    # Empty means retain the legacy SQL-enabled behavior. The bridge key is environment-only.
+    RADIODJ_HISTORY_TRANSPORT = os.getenv("RADIODJ_HISTORY_TRANSPORT")
+    WLMC_API_HOST = os.getenv("WLMC_API_HOST", "")
     RADIODJ_SQL_ENABLED = _env_flag("RADIODJ_SQL_ENABLED")
     RADIODJ_SQL_HOST = os.getenv("RADIODJ_SQL_HOST", "")
     RADIODJ_SQL_PORT = int(os.getenv("RADIODJ_SQL_PORT", "3306"))

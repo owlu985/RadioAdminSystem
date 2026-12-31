@@ -162,7 +162,7 @@ def note():
 def import_now():
     try:
         result = history.import_history(day=date.fromisoformat(request.form["day"]))
-        flash(f"SQL import: {result['status']}; {result['imported']} records added.", "success")
+        flash(f"RadioDJ history import: {result['status']}; {result['imported']} records added.", "success")
     except (history.HistoryImportError, ValueError) as exc:
         flash(str(exc), "danger")
     return redirect(url_for("station_log.index", day=request.form.get("day")))
@@ -176,6 +176,18 @@ def connection():
         return _save_connection()
     return render_template("station_log_connection.html", csrf_token=session["station_log_csrf"],
                            sql=history.history_status())
+
+
+@station_log_bp.post("/connection/test")
+@permission_required({"settings:edit"})
+@_csrf
+def test_bridge():
+    try:
+        result = history.preview_bridge(two_pages=False)
+        flash("Signed history page verified: " + json.dumps(result), "success")
+    except history.HistoryImportError as exc:
+        flash(str(exc), "danger")
+    return redirect(url_for("station_log.connection"))
 
 
 @_csrf
@@ -230,11 +242,33 @@ def register_station_log_cli(app):
             model.__table__.create(db.engine, checkfirst=True)
         click.echo("Station log tables ready.")
 
+    @group.command("preview-bridge")
+    @click.option("--limit", type=click.IntRange(1, 500), default=3)
+    def preview_bridge(limit):
+        """Verify signed pages and repeat the first without writing import state."""
+        try:
+            click.echo(json.dumps(history.preview_bridge(limit=limit)))
+        except history.HistoryImportError as exc:
+            raise click.ClickException(str(exc)) from None
+
+    @group.command("resume-bridge")
+    @click.option("--confirm", is_flag=True, required=True)
+    def resume_bridge(confirm):
+        """After review, re-verify the existing anchor and clear a review flag."""
+        if not confirm:
+            raise click.ClickException("Explicit confirmation required")
+        try:
+            history.resume_bridge()
+            click.echo("Existing checkpoint verified; review flag cleared.")
+        except history.HistoryImportError as exc:
+            raise click.ClickException(str(exc)) from None
+
     @group.command("import-history")
     @click.option("--day", help="Station-local YYYY-MM-DD; omit for incremental capture")
-    def import_history(day):
+    @click.option("--max-pages", type=click.IntRange(1, 1000), help="Limit this invocation only")
+    def import_history(day, max_pages):
         try:
-            result = history.import_history(day=date.fromisoformat(day) if day else None)
+            result = history.import_history(day=date.fromisoformat(day) if day else None, max_pages=max_pages)
             logs.drain_events()
             click.echo(json.dumps(result))
         except (history.HistoryImportError, ValueError) as exc:

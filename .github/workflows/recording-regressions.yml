@@ -37,6 +37,7 @@ jobs:
           tests/test_listener_analytics.py
           tests/test_listener_operations.py
           tests/test_station_log.py
+          tests/test_wlmc_history_bridge.py
           tests/test_studio_alerts.py
           tests/test_studio_status_api.py
           tests/test_barix_auto_heal.py
