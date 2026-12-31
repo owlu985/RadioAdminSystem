@@ -279,6 +279,7 @@ def create_app(config_class=Config):
     from app.routes.logging_api import logs_bp
     from app.routes.news import news_bp
     from app.routes.station_log import station_log_bp, register_station_log_cli
+    from app.routes.radiodj_master_control import radiodj_master_control_bp
 
     if _startup_enabled("RUN_PLUGIN_LOAD_ON_STARTUP", True):
         with app.app_context():
@@ -289,6 +290,7 @@ def create_app(config_class=Config):
     app.register_blueprint(logs_bp)
     app.register_blueprint(news_bp)
     app.register_blueprint(station_log_bp)
+    app.register_blueprint(radiodj_master_control_bp)
     register_station_log_cli(app)
     from app.auth_utils import can_access_analytics
     from app.db_utils import ensure_show_metadata_schema

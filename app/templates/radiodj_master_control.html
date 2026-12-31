@@ -1,0 +1,144 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>RadioDJ Master Control</title>
+  <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/css/bootstrap.min.css" rel="stylesheet">
+  <style>
+    .rdj-value { overflow-wrap: anywhere; }
+    .rdj-metric { min-width: 0; }
+    .rdj-queue th:first-child, .rdj-queue td:first-child { width: 4rem; }
+  </style>
+</head>
+<body>
+{% include '_nav.html' %}
+{% macro field(key, cls='') %}<span class="{{ cls }} rdj-value" data-field="{{ key }}">{{ display.get(key, '') }}</span>{% endmacro %}
+{% macro sample(name) %}
+  <div class="small text-body-secondary">{{ field(name ~ '_sample') }}<br>
+    Observation/receipt: {{ field(name ~ '_time') }}<br>
+    Last attempt: {{ field(name ~ '_attempt') }}
+    <div>{{ field(name ~ '_message') }}</div>
+  </div>
+{% endmacro %}
+<main class="container-fluid px-3 px-lg-4 pb-5" id="rdj-monitor" data-snapshot-url="{{ url_for('radiodj_master_control.get_snapshot') }}" data-refresh-ms="10000">
+  <div class="d-flex flex-wrap align-items-start justify-content-between gap-2 mb-3">
+    <div>
+      <h1 class="h2 mb-1">RadioDJ Master Control</h1>
+      <p class="text-body-secondary mb-1">{{ field('monitor_mode') }} &middot; Read-only monitoring</p>
+      <small class="text-body-secondary">Last collector update: {{ field('collected') }} (Eastern)</small>
+    </div>
+    <div class="d-flex align-items-center gap-2 flex-wrap">
+      {% if can('logs:view') %}<a class="btn btn-outline-secondary" href="{{ url_for('station_log.index') }}">Master Station Log</a>{% endif %}
+      <button type="button" id="rdj-refresh" class="btn btn-outline-primary">Refresh display</button>
+    </div>
+  </div>
+  <div id="rdj-refresh-message" class="small text-body-secondary mb-2" role="status" aria-live="polite"></div>
+  {% if not view.enabled %}<div class="alert alert-info">Bridge monitoring has not been enabled on the server. Existing RadioDJ and station-log features are unchanged.</div>{% endif %}
+  <div class="row g-3 mb-3">
+    <section class="col-lg-5" aria-labelledby="rdj-now-heading">
+      <div class="card h-100"><div class="card-body">
+        <h2 class="h6 text-body-secondary" id="rdj-now-heading">Current RadioDJ item</h2>
+        <div class="fs-4 fw-semibold">{{ field('item_title') }}</div>
+        <div class="fs-6">{{ field('item_artist') }}</div>
+        <div class="text-body-secondary">{{ field('item_album') }}</div>
+        <div class="small mt-2">{{ field('item_kind') }} &middot; {{ field('item_time') }}</div>
+        <p class="small text-body-secondary mb-0 mt-2">Existing now-playing metadata. This does not verify audible playback.</p>
+      </div></div>
+    </section>
+    <section class="col-lg-4 col-md-6" aria-labelledby="rdj-audio-heading">
+      <div class="card h-100"><div class="card-body">
+        <h2 class="h6 text-body-secondary" id="rdj-audio-heading">Independent audio and stream monitor</h2>
+        <div class="fw-semibold">{{ field('stream') }}</div>
+        <div>{{ field('audio') }}</div>
+        <small class="text-body-secondary">Last probe: {{ field('audio_time') }}</small>
+        <p class="small text-body-secondary mb-0 mt-2">Separate decoded audio evidence; queue length and player handles do not determine dead air.</p>
+      </div></div>
+    </section>
+    <section class="col-lg-3 col-md-6" aria-labelledby="rdj-history-heading">
+      <div class="card h-100"><div class="card-body">
+        <h2 class="h6 text-body-secondary" id="rdj-history-heading">Master-log history capture</h2>
+        <div class="fw-semibold">{{ field('history_state') }}</div>
+        <div class="small">Transport: {{ field('history_transport') }} &middot; Last ID: {{ field('history_id') }}</div>
+        <small class="text-body-secondary">Last verified import/check: {{ field('history_time') }}</small>
+        <div class="small text-warning-emphasis">{{ field('history_coverage') }}</div>
+        {% if can('settings:edit') %}<a class="small" href="{{ url_for('station_log.connection') }}">History connection diagnostics</a>{% endif %}
+        <p class="small text-body-secondary mb-0 mt-2">Retained checkpoint across transport changes; no history query from this screen.</p>
+      </div></div>
+    </section>
+  </div>
+  <section aria-labelledby="rdj-host-heading" class="card mb-3">
+    <div class="card-body">
+      <h2 class="h5" id="rdj-host-heading">RadioDJ host status</h2>
+      <div class="row row-cols-2 row-cols-sm-3 row-cols-xl-6 g-2 mb-3">
+        {% for name, label in [('autodj','AutoDJ'), ('assisted','Assisted mode'), ('paused','Paused'), ('input_open','Input open'), ('has_player','Player handle'), ('status_count','Host queue count')] %}
+        <div class="col rdj-metric"><div class="border rounded p-2 h-100">
+          <div class="small text-body-secondary">{{ label }}</div>
+          <div class="fs-5 fw-semibold">{{ field(name) }}</div>
+        </div></div>
+        {% endfor %}
+      </div>
+      {{ sample('status') }}
+      <div class="small mt-2">Station context: {{ field('context') }}</div>
+    </div>
+  </section>
+  <div id="rdj-queue-warning" class="alert {% if view.queue_warning.state == 'warning' %}alert-warning{% elif view.queue_warning.state == 'clear' %}alert-success{% else %}alert-secondary{% endif %}" role="status" aria-live="polite">
+    <strong>Empty queue check: {{ field('warning_state') }}</strong>
+    <div>{{ field('warning') }}</div>
+  </div>
+  <section class="card mb-3" aria-labelledby="rdj-queue-heading">
+    <div class="card-body pb-2">
+      <div class="d-flex flex-wrap justify-content-between align-items-start gap-2">
+        <div><h2 class="h5 mb-1" id="rdj-queue-heading">Upcoming queue</h2>
+        <p class="small text-body-secondary mb-2">Ordered snapshot, including non-music elements. Not a record of what aired.</p></div>
+        <div>Queue count: <strong class="fs-5">{{ field('queue_count') }}</strong></div>
+      </div>
+      {{ sample('queue') }}
+      <div class="small mb-2">{{ field('queue_note') }}</div>
+    </div>
+    <div class="table-responsive">
+      <table class="table table-striped align-middle mb-0 rdj-queue">
+        <thead><tr><th scope="col">Index</th><th scope="col">Title</th><th scope="col">Artist</th><th scope="col">Track ID</th><th scope="col">Song type</th></tr></thead>
+        <tbody id="rdj-queue-rows">
+          {% set queue = view.sources.queue.data %}
+          {% if queue and queue.rows %}
+            {% for item in queue.rows %}
+              <tr><td>{{ item.index }}</td><td>{{ item.title or 'Not reported' }}</td><td>{{ item.artist or '' }}</td><td>{{ item.id }}</td><td>{% if item.song_type == -1 %}Unknown (-1){% else %}Type {{ item.song_type }}{% endif %}</td></tr>
+            {% endfor %}
+          {% else %}<tr><td colspan="5" class="text-body-secondary">{% if queue %}No entries in returned queue{% else %}Queue unknown{% endif %}</td></tr>{% endif %}
+        </tbody>
+      </table>
+    </div>
+  </section>
+  <div class="row g-3 mb-3">
+    <section class="col-lg-4" aria-labelledby="rdj-health-heading"><div class="card h-100"><div class="card-body">
+      <h2 class="h6 text-body-secondary" id="rdj-health-heading">Bridge listener</h2><div class="fw-semibold">{{ field('listener') }}</div>
+      <div class="small mb-2">API version: {{ field('version') }}</div>{{ sample('health') }}
+    </div></div></section>
+    <section class="col-lg-4" aria-labelledby="rdj-provider-heading"><div class="card h-100"><div class="card-body">
+      <h2 class="h6 text-body-secondary" id="rdj-provider-heading">Database provider</h2><div class="fw-semibold">{{ field('provider') }}</div>
+      <div class="small">Provider version: {{ field('provider_version') }}</div><div class="small mb-2">{{ field('db_tested') }}</div>{{ sample('provider') }}
+    </div></div></section>
+    <section class="col-lg-4" aria-labelledby="rdj-capability-heading"><div class="card h-100"><div class="card-body">
+      <h2 class="h6 text-body-secondary" id="rdj-capability-heading">Reported capabilities</h2><div class="fw-semibold">{{ field('capabilities') }}</div>
+      <div class="small">API version: {{ field('capability_version') }}</div>
+      <div class="small mb-2">{{ field('routes') }}</div>{{ sample('capabilities') }}
+    </div></div></section>
+  </div>
+  <section class="card mb-3" aria-labelledby="rdj-repair-heading"><div class="card-body">
+    <h2 class="h5" id="rdj-repair-heading">Auto-Repair report</h2>
+    <div class="fw-semibold mb-2">{{ field('repair_availability') }}</div>
+    <dl class="row mb-2">
+      {% for name, label in [('mode','Mode'), ('state','State'), ('incident','Incident'), ('baseline_count','Baseline count'), ('candidates','Candidates'), ('readable','Readable'), ('approved_count','Approved count'), ('changed_this_scan','Changed this scan')] %}
+      <dt class="col-sm-3">{{ label }}</dt><dd class="col-sm-3">{{ field('repair_' ~ name) }}</dd>
+      {% endfor %}
+    </dl>
+    {{ sample('repair_status') }}
+    <p class="mt-2 mb-0 small text-body-secondary">Unverified file snapshot; it can outlive the repair process. This is not a live repair-control interface.</p>
+  </div></section>
+  <p class="small text-body-secondary mb-0"><strong>Remote station changes unavailable.</strong> This release has no verified production write capability. Queue, rotation and repair commands are not enabled.</p>
+</main>
+{% include '_footer.html' %}
+<script src="{{ url_for('static', filename='radiodj-master-control.js') }}" defer></script>
+</body>
+</html>

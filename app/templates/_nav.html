@@ -58,12 +58,13 @@
           </li>
           {% endif %}
           {% set analytics_access = can_access_analytics() %}
-          {% set ops_menu = analytics_access or can_view('news:view') or can_view('news:edit') or can_view('schedule:marathon') or can_view('plugins:manage') or can_view('settings:edit') or can_view('users:manage') %}
+          {% set ops_menu = analytics_access or can_view('news:view') or can_view('news:edit') or can_view('schedule:marathon') or can_view('plugins:manage') or can_view('settings:edit') or can_view('users:manage') or can_view('RDJ:read') %}
           {% if ops_menu %}
           <li class="nav-item dropdown">
             <a class="nav-link dropdown-toggle" href="#" role="button" data-bs-toggle="dropdown">Ops</a>
             <ul class="dropdown-menu">
               <li><h6 class="dropdown-header">Broadcast</h6></li>
+              {% if can_view('RDJ:read') %}<li><a class="dropdown-item" href="{{ url_for('radiodj_master_control.index') }}">RadioDJ Master Control</a></li>{% endif %}
               {% if can_view('news:view') %}<li><a class="dropdown-item" href="{{ url_for('news.news_dashboard') }}">News Dashboard</a></li>{% endif %}
               {% if can_view('news:edit') %}<li><a class="dropdown-item" href="{{ url_for('news.upload_news') }}">Upload News</a></li>{% endif %}
               {% if can_view('schedule:marathon') %}<li><a class="dropdown-item" href="{{ url_for('main.marathon_page') }}">Marathon Recorder</a></li>{% endif %}

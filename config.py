@@ -158,6 +158,13 @@ class Config:
     # Empty means retain the legacy SQL-enabled behavior. The bridge key is environment-only.
     RADIODJ_HISTORY_TRANSPORT = os.getenv("RADIODJ_HISTORY_TRANSPORT")
     WLMC_API_HOST = os.getenv("WLMC_API_HOST", "")
+    # Opt-in monitoring; no production station-changing adapter is registered.
+    RADIODJ_MASTER_CONTROL_ENABLED = _env_flag("RADIODJ_MASTER_CONTROL_ENABLED")
+    RADIODJ_MASTER_CONTROL_WRITES_ENABLED = _env_flag("RADIODJ_MASTER_CONTROL_WRITES_ENABLED")
+    RADIODJ_MASTER_CONTROL_MAINTENANCE = _env_flag("RADIODJ_MASTER_CONTROL_MAINTENANCE")
+    RADIODJ_MASTER_CONTROL_POLL_SECONDS = 15
+    RADIODJ_EMPTY_QUEUE_WARNING_SECONDS = 60
+    RADIODJ_MASTER_CONTROL_TAKEOVER_SECONDS = 120
     RADIODJ_SQL_ENABLED = _env_flag("RADIODJ_SQL_ENABLED")
     RADIODJ_SQL_HOST = os.getenv("RADIODJ_SQL_HOST", "")
     RADIODJ_SQL_PORT = int(os.getenv("RADIODJ_SQL_PORT", "3306"))
