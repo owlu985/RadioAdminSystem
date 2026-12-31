@@ -2,7 +2,7 @@
 import base64
 from contextlib import nullcontext
 from dataclasses import replace
-from datetime import datetime, timezone
+from datetime import date, datetime, time, timezone
 import hashlib
 import hmac
 import json
@@ -318,3 +318,67 @@ def test_fixture_only_desired_state_workflow(app):
     adapter.send_desired_state = lost_response
     assert run(replace(command, operation_id="lost", desired=False))["state"] == "unconfirmed"
     assert run(replace(command, operation_id="lost", desired=False))["state"] == "blocked"
+
+
+def test_real_station_schedule_guards_and_scheduler_opt_in(app, monkeypatch):
+    from app import scheduler, utils
+    from app.models import db, Show, MarathonEvent, ShowRun
+    clock = Clock()
+    monkeypatch.setattr(utils, "recordings_paused", lambda: False)
+    monkeypatch.setattr(scheduler, "ACTIVE_RECORDINGS", {})
+    assert control._context_reason(control._station_context(clock()), clock()) is None
+    show = Show(show_name="Test show", host_first_name="Alex", host_last_name="Smith",
+                start_date=date(2026, 12, 31), end_date=date(2026, 12, 31),
+                days_of_week="thu", start_time=time(10, 1), end_time=time(11))
+    db.session.add(show)
+    db.session.commit()
+    assert control._station_context(clock())["scheduled_takeover"] is True
+    clock.advance(120)
+    assert control._station_context(clock())["live_show"] is True
+    db.session.delete(show)
+    db.session.commit()
+    run = ShowRun(dj_first_name="Alex", dj_last_name="Smith", show_name="Test",
+                  start_time=datetime(2026, 12, 31, 10), end_time=None)
+    db.session.add(run)
+    db.session.commit()
+    assert control._station_context(clock())["live_show"] is True
+    db.session.delete(run)
+    db.session.commit()
+    event = MarathonEvent(name="Test", safe_name="Test", start_time=datetime(2026,12,31,10),
+                          end_time=datetime(2026,12,31,11), status="pending")
+    db.session.add(event)
+    db.session.commit()
+    assert control._station_context(clock())["marathon"] is True
+    event.canceled_at = datetime(2026,12,31,10)
+    db.session.commit()
+    assert control._station_context(clock())["marathon"] is False
+
+    class Scheduler:
+        jobs = []
+        def add_job(self, fn, trigger, **kwargs):
+            self.jobs.append((fn, trigger, kwargs))
+    fake = Scheduler()
+    monkeypatch.setattr(scheduler, "scheduler", fake)
+    monkeypatch.setattr(scheduler, "flask_app", app)
+    app.config["RADIODJ_MASTER_CONTROL_ENABLED"] = False
+    scheduler.schedule_radiodj_master_control()
+    assert not fake.jobs
+    app.config["RADIODJ_MASTER_CONTROL_ENABLED"] = True
+    scheduler.schedule_radiodj_master_control()
+    assert len(fake.jobs) == 1 and fake.jobs[0][2]["max_instances"] == 1
+    calls = []
+    monkeypatch.setattr(control, "poll", lambda: calls.append("poll"))
+    fake.jobs[0][0]()
+    assert calls == ["poll"]
+
+
+def test_independent_snapshot_times_and_unavailable_repair(app, monitor):
+    clock, api, poll = monitor
+    # v0.1.1 observations can be eleven seconds apart; both are independent.
+    api.overrides["status"] = dict(observed_utc=clock.stamp(-12), queue_count=32, **api.flags)
+    api.overrides["repair/status"] = {"available": False}
+    view = poll()
+    assert view["sources"]["status"]["observed"] != view["sources"]["queue"]["observed"]
+    assert view["sources"]["repair/status"]["data"] == {"available": False}
+    assert view["queue_warning"]["state"] == "clear"
+    assert view["sources"]["queue"]["data"]["queue_count"] == 32

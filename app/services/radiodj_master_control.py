@@ -205,9 +205,14 @@ def _station_context(now):
             elif local < start <= local + lead:
                 upcoming = True
     open_run = ShowRun.query.filter(ShowRun.end_time.is_(None)).first() is not None
+    # Existing marathon records are naive; the scheduler has historically
+    # compared them with UTC while the form accepts local wall-clock values.
+    # Suppress during either possible window rather than miss a takeover.
+    from sqlalchemy import and_, or_
     marathon = MarathonEvent.query.filter(MarathonEvent.status.in_(["pending", "running"]),
-        MarathonEvent.canceled_at.is_(None), MarathonEvent.start_time <= utc_now + lead,
-        MarathonEvent.end_time > utc_now).first() is not None
+        MarathonEvent.canceled_at.is_(None),
+        or_(and_(MarathonEvent.start_time <= utc_now + lead, MarathonEvent.end_time > utc_now),
+            and_(MarathonEvent.start_time <= local + lead, MarathonEvent.end_time > local))).first() is not None
     return {"known": True, "observed": now,
             "live_show": active or open_run or bool(ACTIVE_RECORDINGS),
             "scheduled_takeover": upcoming, "marathon": marathon,

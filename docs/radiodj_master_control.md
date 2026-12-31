@@ -148,6 +148,8 @@ DATA_ROOT/monitoring directory; all RAMS workers must share this directory.
 Only the single established scheduler owner should poll. If the collector
 remains unknown, check scheduler ownership, the existing host/key injection
 and write permission for the monitoring directory (do not print the key).
+  RADIODJ_MASTER_CONTROL_POLL_SECONDS defaults to 15 (10–30 seconds); change
+  the setting through normal RAMS configuration and restart the collector.
 
 ## 4. Live acceptance (read only)
 
@@ -171,10 +173,14 @@ and write permission for the monitoring directory (do not print the key).
 - Check Master Station Log continues its existing import and checkpoint
   progression. The new view only reads its RAMS-local checkpoint health.
 - An empty queue warning requires successive fresh, consistent status and
-  queue observations with AutoDJ on for the threshold (default 60 seconds).
+  queue observations with AutoDJ on for the threshold (default 60 seconds;
+  RADIODJ_EMPTY_QUEUE_WARNING_SECONDS in existing RAMS configuration, clamped
+  to 15–600 seconds).
   It is suppressed during assisted mode, pause, open input, scheduled/live
   show, near takeover, marathon, maintenance, or recording pause; uncertain
   context/counts produce unknown. It does not start AutoDJ or repair anything.
+  Marathon records are conservatively checked against both local and UTC
+  windows because the existing records are naive timestamps.
   Do not empty the live queue to test it. Offline fixtures cover warnings,
   failed authentication, disconnects, stale clocks and lockouts.
 - Confirm accounts without RDJ:read receive 403. Admin inherits wildcard;
