@@ -335,3 +335,28 @@ def test_preview_cli_and_admin_connection_dont_expose_secret(app, monkeypatch):
     assert result.status_code == 302
     assert checkpoint() is None
     assert len(api.calls) == 4
+
+
+def test_day_backfill_verifies_live_anchor_before_inserting(app, monkeypatch):
+    api = use_bridge(app, monkeypatch, [row(1), row(2)])
+    history.import_history()
+    api.records = [wire(row(3, "2026-10-28 12:00:00"))]
+    with pytest.raises(history.HistoryImportError, match="checkpoint"):
+        history.import_history(day=date(2026,10,28))
+    assert checkpoint().last_id == 2 and checkpoint().needs_reset
+    assert playback().count() == 2
+
+
+def test_resume_requires_verified_existing_anchor(app, monkeypatch):
+    api = use_bridge(app, monkeypatch, [row(1), row(2)])
+    history.import_history()
+    saved = checkpoint().last_fingerprint
+    api.records = [wire(row(1))]
+    with pytest.raises(history.HistoryImportError):
+        history.import_history()
+    with pytest.raises(history.HistoryImportError):
+        history.resume_bridge()
+    api.records.append(wire(row(2)))
+    history.resume_bridge()
+    assert checkpoint().last_id == 2 and checkpoint().last_fingerprint == saved
+    assert checkpoint().generation == 1 and not checkpoint().needs_reset

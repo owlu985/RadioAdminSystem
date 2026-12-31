@@ -203,6 +203,10 @@ def _save_connection():
         host, database = request.form.get("host", "").strip(), request.form.get("database", "radiodj").strip()
         if not source or len(source) > 128:
             raise ValueError("Choose a source name of 1–128 characters")
+        if history.transport() == "bridge" and source != history.source_name():
+            raise ValueError("Keep the existing logical source when using the bridge; changing database identity requires administrative review")
+        if history.transport() == "bridge" and zone != "America/New_York":
+            raise ValueError("The WLMC bridge requires America/New_York database timestamps")
         if (host != cfg.get("RADIODJ_SQL_HOST", "") or database != cfg.get("RADIODJ_SQL_DATABASE", "radiodj")) and source == history.source_name():
             if db.session.get(StationLogImport, source):
                 raise ValueError("Changing databases requires a new source name to preserve record identities")

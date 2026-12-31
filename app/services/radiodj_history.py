@@ -32,8 +32,12 @@ def transport():
     if explicit is not None and str(explicit).strip():
         mode = str(explicit).strip().lower()
         return mode if mode in {"disabled", "sql", "bridge"} else "invalid"
+    return "sql" if legacy_sql_enabled() else "disabled"
+
+
+def legacy_sql_enabled():
     value = current_app.config.get("RADIODJ_SQL_ENABLED", False)
-    return "sql" if str(value).lower() in {"1", "true", "yes", "on"} else "disabled"
+    return str(value).lower() in {"1", "true", "yes", "on"}
 
 
 def enabled():
@@ -352,7 +356,8 @@ def _coverage(page, state, start, day):
         warnings.append("Bridge history missing fields: " + ", ".join(sorted(page["missing_fields"])))
     # Do not erase an earlier coverage warning just because a later incremental page
     # has no retention concern. Report newly observed missing fields separately.
-    warning = "; ".join(warnings)
+    prior = state.coverage_warning or ""
+    warning = "; ".join([item for item in [prior] + warnings if item and (item == prior or item not in prior)])
     state.oldest_available = str(oldest)
     if warning and warning != state.coverage_warning:
         state.coverage_warning = warning
@@ -366,6 +371,12 @@ def _import_bridge(state, *, day, max_pages):
     limit = max(1, min(500, int(current_app.config.get("RADIODJ_SQL_BATCH_SIZE", 500))))
     budget = max_pages or max(1, int(current_app.config.get("RADIODJ_SQL_MAX_BATCHES", 20)))
     query = _options(start, end, after, limit, day=day)
+    if day is not None and state.last_id:
+        # A manual reconciliation must not continue under the old generation
+        # if the live source checkpoint has expired or been replaced.
+        anchor_page = validate_page(api.get(after_id=state.last_id, limit=1),
+                                    state.last_id, 1, None, FIELDS)
+        _check_saved_anchor(state, anchor_page, state.last_id)
     through = previous = None
     expected_missing = None
     imported = 0
@@ -495,7 +506,8 @@ def history_status():
     state = db.session.get(StationLogImport, source_name())
     checkpoint = (StationLogEvent.query.filter_by(source=state.source, source_id=f"{state.generation}:{state.last_id}").one_or_none()
                   if state and state.last_id else None)
-    return dict(enabled=enabled(), transport=transport(), source=source_name(), last_id=state.last_id if state else 0,
+    return dict(enabled=enabled(), transport=transport(), legacy_sql_enabled=legacy_sql_enabled(),
+        source=source_name(), last_id=state.last_id if state else 0,
         checkpoint_age_seconds=max(0, int((datetime.utcnow() - checkpoint.occurred_at).total_seconds())) if checkpoint else None,
         lag_seconds=max(0, int((datetime.utcnow() - state.last_success).total_seconds())) if state and state.last_success else None,
         last_success=state.last_success.isoformat() + "Z" if state and state.last_success else None,

@@ -208,6 +208,7 @@ rams_log import-history --day 2026-12-30
 Both are explicit backfills and can add late rows. The second should add
 zero if the source is unchanged; day reconciliation never changes the
 live checkpoint and marks a day complete only on a complete traversal.
+If a live checkpoint exists, it is also verified before day reconciliation.
 If budget is exhausted, review the amount of history before raising
 RADIODJ_SQL_MAX_BATCHES and rerunning the day. Do not perform a mass
 historical import. With an older already-archived day, retained DB rows
