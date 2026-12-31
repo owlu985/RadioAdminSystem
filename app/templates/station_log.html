@@ -10,15 +10,18 @@
 <main class="container-fluid px-4 pb-5">
   <div class="d-flex flex-wrap justify-content-between gap-3 mb-3">
     <div><h1 class="h2">Master Station Log</h1><p class="text-muted mb-0">Programming and station events · {{ app_timezone_label }} · source evidence retained</p></div>
-    {% if can('settings:edit') %}<a class="btn btn-outline-secondary align-self-start" href="{{ url_for('station_log.connection') }}">SQL connection &amp; archives</a>{% endif %}
+    {% if can('settings:edit') %}<a class="btn btn-outline-secondary align-self-start" href="{{ url_for('station_log.connection') }}">History connection &amp; archives</a>{% endif %}
   </div>
   <div class="alert {% if sql.last_error or sql.needs_reset %}alert-danger{% elif not sql.enabled or not sql.last_success or sql.backlog or sql.stale %}alert-warning{% else %}alert-info{% endif %}">
-    <strong>RadioDJ SQL:</strong>
-    {% if not sql.enabled %}Disabled. Playback capture has not been enabled.
+    <strong>RadioDJ history ({{ sql.transport }}):</strong>
+    {% if sql.transport == "invalid" %}{{ sql.last_error }}
+    {% elif not sql.enabled %}Disabled. Playback capture has not been enabled.
     {% elif sql.last_error %}{{ sql.last_error }}. Capture may be incomplete.
     {% elif not sql.last_success %}Waiting for the first successful import.
     {% else %}Last successful check: {{ sql.last_success|datetime_local }}. {% if sql.stale %}Capture check is overdue; coverage may be incomplete.{% endif %} {% if sql.backlog %}Catching up; more records remain.{% endif %}{% endif %}
-    {% if sql.coverage_warning %}<div class="small">{{ sql.coverage_warning }}{% if sql.oldest_available %} · Oldest available: {{ sql.oldest_available }} (database time){% endif %}</div>{% endif %}
+    {% if sql.coverage_warning %}<div class="small">{{ sql.coverage_warning }}</div>{% endif %}
+    <div class="small">Last history ID: {{ sql.last_id }}{% if sql.lag_seconds is not none %} · Seconds since successful check: {{ sql.lag_seconds }}{% endif %}{% if sql.checkpoint_age_seconds is not none %} · Checkpoint playback age: {{ sql.checkpoint_age_seconds }} s{% endif %}{% if sql.oldest_available %} · Oldest retained: {{ sql.oldest_available }} (database time){% endif %}</div>
+    {% if sql.needs_reset %}<div class="small">Administrative source review required; capture is stopped.</div>{% endif %}
     {% if sql.coverage_start %}<div class="small">Initial capture requested from {{ sql.coverage_start|datetime_local }}. Older dates require a backfill. No entries does not prove silence or complete coverage.</div>{% endif %}
     {% if sql.last_reconciled_day %}<div class="small">Last reconciled station day: {{ sql.last_reconciled_day }}</div>{% endif %}
   </div>
@@ -31,7 +34,7 @@
   </form>
   <div class="d-flex flex-wrap gap-2 align-items-center mb-3">
     <a class="btn btn-sm btn-outline-primary" href="{{ url_for('station_log.download', day=day, raw=request.args.get('raw', '0'), q=request.args.get('q', ''), kind=request.args.get('kind', '')) }}">Download this view as CSV</a>
-    {% if can('logs:edit') %}<form method="post" action="{{ url_for('station_log.import_now') }}"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><input type="hidden" name="day" value="{{ day }}"><button class="btn btn-sm btn-outline-secondary">Reconcile this day from SQL</button></form>{% endif %}
+    {% if can('logs:edit') %}<form method="post" action="{{ url_for('station_log.import_now') }}"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><input type="hidden" name="day" value="{{ day }}"><button class="btn btn-sm btn-outline-secondary">Reconcile this day from RadioDJ</button></form>{% endif %}
     <span class="text-muted small">{{ total }} entries · reported item length is not verified airtime · sweeper coverage unverified</span>
   </div>
   <div class="table-responsive border rounded mb-3">

@@ -1,4 +1,6 @@
-# Master Station Log: RadioDJ SQL history
+# Master Station Log: RadioDJ history
+
+For WLMC's installed signed Extended API on port 4567, see [WLMC bridge history deployment](wlmc_bridge_history.md). The instructions below describe the preserved direct SQL transport. Explicit `RADIODJ_HISTORY_TRANSPORT` overrides the legacy `RADIODJ_SQL_ENABLED` setting.
 
 RAMS can read RadioDJ's MySQL/MariaDB `history` table using a separate, read-only
 connection. It imports every history row without filtering `song_type`. This does

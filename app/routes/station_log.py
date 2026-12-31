@@ -162,7 +162,7 @@ def note():
 def import_now():
     try:
         result = history.import_history(day=date.fromisoformat(request.form["day"]))
-        flash(f"SQL import: {result['status']}; {result['imported']} records added.", "success")
+        flash(f"RadioDJ history import: {result['status']}; {result['imported']} records added.", "success")
     except (history.HistoryImportError, ValueError) as exc:
         flash(str(exc), "danger")
     return redirect(url_for("station_log.index", day=request.form.get("day")))
@@ -178,6 +178,18 @@ def connection():
                            sql=history.history_status())
 
 
+@station_log_bp.post("/connection/test")
+@permission_required({"settings:edit"})
+@_csrf
+def test_bridge():
+    try:
+        result = history.preview_bridge(two_pages=False)
+        flash("Signed history page verified: " + json.dumps(result), "success")
+    except history.HistoryImportError as exc:
+        flash(str(exc), "danger")
+    return redirect(url_for("station_log.connection"))
+
+
 @_csrf
 def _save_connection():
     cfg = current_app.config
@@ -191,6 +203,10 @@ def _save_connection():
         host, database = request.form.get("host", "").strip(), request.form.get("database", "radiodj").strip()
         if not source or len(source) > 128:
             raise ValueError("Choose a source name of 1–128 characters")
+        if history.transport() == "bridge" and source != history.source_name():
+            raise ValueError("Keep the existing logical source when using the bridge; changing database identity requires administrative review")
+        if history.transport() == "bridge" and zone != "America/New_York":
+            raise ValueError("The WLMC bridge requires America/New_York database timestamps")
         if (host != cfg.get("RADIODJ_SQL_HOST", "") or database != cfg.get("RADIODJ_SQL_DATABASE", "radiodj")) and source == history.source_name():
             if db.session.get(StationLogImport, source):
                 raise ValueError("Changing databases requires a new source name to preserve record identities")
@@ -230,11 +246,33 @@ def register_station_log_cli(app):
             model.__table__.create(db.engine, checkfirst=True)
         click.echo("Station log tables ready.")
 
+    @group.command("preview-bridge")
+    @click.option("--limit", type=click.IntRange(1, 500), default=3)
+    def preview_bridge(limit):
+        """Verify signed pages and repeat the first without writing import state."""
+        try:
+            click.echo(json.dumps(history.preview_bridge(limit=limit)))
+        except history.HistoryImportError as exc:
+            raise click.ClickException(str(exc)) from None
+
+    @group.command("resume-bridge")
+    @click.option("--confirm", is_flag=True, required=True)
+    def resume_bridge(confirm):
+        """After review, re-verify the existing anchor and clear a review flag."""
+        if not confirm:
+            raise click.ClickException("Explicit confirmation required")
+        try:
+            history.resume_bridge()
+            click.echo("Existing checkpoint verified; review flag cleared.")
+        except history.HistoryImportError as exc:
+            raise click.ClickException(str(exc)) from None
+
     @group.command("import-history")
     @click.option("--day", help="Station-local YYYY-MM-DD; omit for incremental capture")
-    def import_history(day):
+    @click.option("--max-pages", type=click.IntRange(1, 1000), help="Limit this invocation only")
+    def import_history(day, max_pages):
         try:
-            result = history.import_history(day=date.fromisoformat(day) if day else None)
+            result = history.import_history(day=date.fromisoformat(day) if day else None, max_pages=max_pages)
             logs.drain_events()
             click.echo(json.dumps(result))
         except (history.HistoryImportError, ValueError) as exc:
