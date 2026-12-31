@@ -130,6 +130,7 @@ def init_scheduler(app):
             schedule_transcode_cache_cleanup()
             schedule_schedule_refresh()
             schedule_station_log()
+            schedule_radiodj_master_control()
             # Do not wait for an interval tick to establish the current state.
             # This creates the active show's folder/recorder and pushes its
             # metadata before the WSGI application reports itself ready.
@@ -1248,3 +1249,29 @@ def run_station_log_job():
             emit_event("station_log_maintenance_failed", "Station log maintenance failed; check database/NAS availability",
                        severity="error")
             logger.exception("Station log maintenance failed")
+
+
+def schedule_radiodj_master_control():
+    """Opt-in read-only sampling in the same scheduler; never a second owner."""
+    if flask_app is None:
+        return
+    from app.services.radiodj_master_control import enabled, poll_seconds
+    with flask_app.app_context():
+        if enabled():
+            scheduler.add_job(run_radiodj_master_control_job, "interval",
+                              seconds=poll_seconds(), id="radiodj_master_control_job",
+                              replace_existing=True, next_run_time=datetime.now(get_config_timezone()),
+                              **_job_options())
+
+
+def run_radiodj_master_control_job():
+    if flask_app is None:
+        return
+    from app.services.radiodj_master_control import poll
+    with flask_app.app_context():
+        try:
+            poll()
+        except Exception:
+            db.session.rollback()
+            # The new job must not expose transport or configuration exceptions.
+            logger.warning("RadioDJ master control sample unavailable; check monitoring configuration")

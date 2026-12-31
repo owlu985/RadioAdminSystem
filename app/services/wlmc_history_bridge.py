@@ -18,6 +18,10 @@ from flask import current_app
 class BridgeError(RuntimeError):
     """Messages are controlled by this module, never remote content."""
 
+    def __init__(self, message, *, authenticated=None):
+        super().__init__(message)
+        self.authenticated = authenticated
+
 
 class CheckpointError(BridgeError):
     """Source identity/coverage needs operator review."""
@@ -28,6 +32,8 @@ class _Transient(BridgeError):
 
 
 class Bridge:
+    MONITOR_ROUTES = frozenset({"health", "capabilities", "provider", "status", "queue", "repair/status"})
+
     def __init__(self, ip, key, timeout=10):
         try:
             self.ip = str(ipaddress.IPv4Address(ip))
@@ -41,8 +47,12 @@ class Bridge:
     def _mac(self, data):
         return base64.b64encode(hmac.digest(self.key, data, hashlib.sha256)).decode("ascii")
 
-    def _get(self, params):
-        target = "/api/v1/history?" + urlencode(params)
+    def _get(self, params, *, route="history"):
+        if route != "history" and (route not in self.MONITOR_ROUTES or params):
+            raise BridgeError("Invalid bridge monitoring route")
+        target = "/api/v1/" + route
+        if params or route == "history":
+            target += "?" + urlencode(params)
         nonce, stamp = secrets.token_hex(16), str(int(time.time()))
         sig = self._mac(f"GET\n{target}\n{stamp}\n{nonce}".encode("ascii"))
         conn = http.client.HTTPConnection(self.ip, 4567, timeout=self.timeout)
@@ -57,23 +67,29 @@ class Bridge:
                 raise BridgeError("Bridge response too large")
             given = res.getheader("X-WLMC-Response", "")
             expected = self._mac(f"{nonce}\n{res.status}\n".encode("ascii") + body)
-            if not given or not hmac.compare_digest(given, expected):
-                raise BridgeError("Bridge response signature invalid")
+            if not given or not given.isascii() or not hmac.compare_digest(given, expected):
+                raise BridgeError("Bridge response signature invalid", authenticated=False)
             if res.status in (408, 429, 500, 502, 503, 504):
-                raise _Transient(f"Bridge temporarily unavailable (HTTP {res.status})")
+                raise _Transient(f"Bridge temporarily unavailable (HTTP {res.status})", authenticated=True)
             if res.status != 200:
-                raise BridgeError(f"Bridge rejected history request (HTTP {res.status})")
+                raise BridgeError(f"Bridge rejected read request (HTTP {res.status})", authenticated=True)
             try:
                 data = json.loads(body.decode("utf-8"), parse_float=Decimal)
             except (UnicodeError, ValueError):
-                raise BridgeError("Bridge response is not valid JSON") from None
+                raise BridgeError("Bridge response is not valid JSON", authenticated=True) from None
             if not isinstance(data, dict):
-                raise BridgeError("Unexpected bridge history payload")
+                raise BridgeError("Unexpected bridge payload", authenticated=True)
             return data
         except (OSError, http.client.HTTPException):
-            raise _Transient("Bridge history connection interrupted or unreachable") from None
+            raise _Transient("Bridge connection interrupted or unreachable") from None
         finally:
             conn.close()
+
+    def read(self, route):
+        """Allowlisted monitoring GET, one attempt. Caller handles cache and backoff."""
+        if route not in self.MONITOR_ROUTES:
+            raise BridgeError("Invalid bridge monitoring route")
+        return self._get({}, route=route)
 
     def get(self, **params):
         if set(params) - {"after_id", "through_id", "limit", "from", "to"}:
@@ -87,9 +103,9 @@ class Bridge:
                 time.sleep(0.25 * (attempt + 1))
 
 
-def connect_bridge():
+def connect_bridge(timeout=10):
     # Never put the key into Flask config, user_config.json, templates, or backups.
-    return Bridge(current_app.config.get("WLMC_API_HOST"), os.environ.get("WLMC_API_KEY"))
+    return Bridge(current_app.config.get("WLMC_API_HOST"), os.environ.get("WLMC_API_KEY"), timeout=timeout)
 
 
 def local_timestamp(value):
